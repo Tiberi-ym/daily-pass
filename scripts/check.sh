@@ -67,6 +67,13 @@ if [ "${CHECK_FAST:-0}" != "1" ]; then
 
     docker compose run --rm -T service bin/test.sh || problem "service test suite failed"
 
+    # End to end against the real mock; the scheduler is off so that only the smoke test bills.
+    if BILLING_SCHEDULER_ENABLED=0 docker compose up -d --wait >/dev/null 2>&1; then
+        bash scripts/smoke.sh || problem "smoke test failed"
+    else
+        problem "stack did not come up for the smoke test"
+    fi
+
     if [ "$fail" -ne 0 ]; then
         echo "check: FAILED" >&2
         exit 1

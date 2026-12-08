@@ -53,6 +53,29 @@ class NotificationCest
         $I->assertSame(1, $this->platform->successfulCharges());
     }
 
+    /**
+     * К5, where only the dedup key stops the redelivery: the platform's clock runs ahead, so the
+     * replayed UNREGISTERED still looks newer than our later opt-in and would unsubscribe again.
+     */
+    public function redeliveredUnregisteredDoesNotUndoOptIn(FunctionalTester $I): void
+    {
+        $ahead = (new \DateTimeImmutable('+1 hour', new \DateTimeZone('UTC')))->format('Y-m-d\TH:i:s.vP');
+        $payload = $this->payload('UNREGISTERED', $ahead);
+        $I->sendPost('/platform/notification', $payload);
+        $I->sendPost('/subscriptions', ['msisdn' => self::REF]);
+        $I->seeResponseCodeIs(201);
+        $optedIn = $I->grabSubscriber(self::REF);
+
+        $I->sendPost('/platform/notification', $payload);
+
+        $I->seeResponseCodeIs(200);
+        $I->seeResponseContainsJson(['statusCode' => 'S1000']);
+        $subscriber = $I->grabSubscriber(self::REF);
+        $I->assertSame('ACTIVE', $subscriber['status']);
+        $I->assertSame($optedIn['last_event_at'], $subscriber['last_event_at'], 'a duplicate changes nothing');
+        $I->assertSame(1, $I->countRows('notification_event'));
+    }
+
     /** К14: the alias is stored and matched byte for byte; nothing is parsed out of it. */
     public function maskedAliasIsTreatedAsOpaque(FunctionalTester $I): void
     {

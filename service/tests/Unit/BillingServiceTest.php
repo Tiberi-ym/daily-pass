@@ -282,8 +282,7 @@ final class BillingServiceTest extends BillingTestCase
 
         $this->billing()->runForDate(self::DAY);
 
-        $this->assertNotEmpty($this->platform->debitCalls);
-        $this->assertSame([self::TRX], array_values(array_unique($this->debitTrxIds())));
+        $this->assertSame([self::TRX], $this->debitTrxIds(), 'one call with the same id: S1000, or E1337 that is not retried');
         $this->assertSame(1, $this->platform->successfulCharges());
         $this->assertSame('CHARGED', $this->billingDay($id)['outcome']);
         $this->assertSame(1, (int) (new Query())->from('billing_day')->count());
@@ -324,6 +323,30 @@ final class BillingServiceTest extends BillingTestCase
         $this->assertSame(['UNKNOWN'], array_column($this->attempts($id), 'status'));
         $this->assertSame('INACTIVE', $this->subscriber($id)['status']);
         $this->assertSame([], $this->platform->sms);
+    }
+
+    /**
+     * В14: a process died around midnight, leaving yesterday's day open. Today's run finishes it
+     * with yesterday's id, then charges today with today's id: one charge per billing day.
+     */
+    public function testRestartResumesPreviousDayWithItsOwnTrxId(): void
+    {
+        $id = $this->createSubscriber();
+        $this->seedInterruptedDay($id);
+
+        $this->billing()->runForDate('2026-12-09');
+
+        $this->assertSame([self::TRX, 'DP-1-20261209'], $this->debitTrxIds());
+        $this->assertSame(2, $this->platform->successfulCharges());
+        $this->assertSame('CHARGED', $this->billingDay($id)['outcome']);
+        $this->assertSame('CHARGED', $this->billingDay($id, '2026-12-09')['outcome']);
+        $this->assertSame(['UNKNOWN', 'SUCCESS'], array_column($this->attempts($id), 'status'));
+        $this->assertSame([self::TRX], array_values(array_unique(array_column($this->attempts($id), 'external_trx_id'))));
+        $this->assertCount(2, $this->platform->sms, 'one receipt per day');
+
+        $this->billing()->runForDate('2026-12-09');
+
+        $this->assertCount(2, $this->platform->debitCalls, 'both days are closed');
     }
 
     /** What a process leaves behind when it dies after the first transaction, during Direct Debit. */

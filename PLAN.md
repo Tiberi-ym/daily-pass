@@ -54,6 +54,8 @@
 | В23 | Отказ или таймаут платформы на `action:"0"`; порядок вызова и смены статуса. | ✅ решено | STOP действует всё равно: INACTIVE + goodbye SMS, warning в лог, ответ на MO — S1000. Вызов `action:"0"` под `FOR UPDATE` строки подписчика (как opt-in), INACTIVE в той же транзакции, goodbye — после commit. |
 | В24 | Ответ на некорректное MO. | ✅ решено | Как В19: чужой/нет `applicationId` → 401 `E1312`; невалидный `sourceAddress` или `message` не строка → 400 `E1300`; ничего не меняем. Валидное MO с другим текстом → S1000 (T6.2). |
 
+| В25 | Сквозная проверка против настоящего мока (ревью этапа 7): все тесты service идут с `FakePlatformClient`, контракт с `platform-mock` (дедуп по id, E1337, коды) автотестами не связан. | ✅ решено | Короткий `scripts/smoke.sh` (bash + curl, без jq) в `scripts/check.sh` после тестов, на стеке с выключенным scheduler: два прогона → одно `S1000` в моке; `E1326` → все попытки с одним `externalTrxId`. Каждый прогон — новые MSISDN, чтобы прошлые данные стенда не мешали. |
+
 ⏳ = принято по умолчанию, работаем так, пока не скажут иначе. ❓ = нужно решение до этапа 5.
 
 ---
@@ -139,12 +141,27 @@
   `admin/mo` + `admin/notify` → INACTIVE, 0 списаний; NBSP; таймаут `action:"0"`; GRACE → INACTIVE.
 
 ### Этап 7 — тесты (money paths)
-- [ ] **T7.1** charge-once: двойной прогон, рестарт с PENDING/UNKNOWN.
-- [ ] **T7.2** duplicate webhook.
-- [ ] **T7.3** retry classification (каждый код).
-- [ ] **T7.4** opt-out vs charge race (детерминированный хук).
-- [ ] **T7.5** grace: 3 дня E1326 → SUSPENDED; успех на 2-й день → ACTIVE.
-  **Готово:** `docker compose run --rm service vendor/bin/codecept run` — всё зелёное на чистом стенде.
+- [x] **T7.1** charge-once: двойной прогон, рестарт с PENDING/UNKNOWN.
+- [x] **T7.2** duplicate webhook.
+- [x] **T7.3** retry classification (каждый код).
+- [x] **T7.4** opt-out vs charge race (детерминированный хук).
+- [x] **T7.5** grace: 3 дня E1326 → SUSPENDED; успех в пределах grace (К8: после 2 дней grace) → ACTIVE, `grace_days = 0`.
+  **Готово:** `docker compose run --rm service bin/test.sh` — всё зелёное на чистом стенде (`bin/test.sh` переключает
+  на `daily_pass_test` и накатывает миграции; голый `vendor/bin/codecept run` чистил бы рабочую БД `daily_pass`).
+  Сделано: покрытие сверено с требованиями — большинство тестов уже было (К4, К5, К6–К10, К13, К16, К18–К20, В21).
+  Закрытые пробелы: `BillingServiceTest::testRestartResumesPreviousDayWithItsOwnTrxId` (В14: прогон за следующий день
+  дозавершает открытый прошлый день его id и отдельно списывает сегодня); в `testRestartResumesPendingWithSameTrxId`
+  проверка «ровно один вызов Direct Debit» вместо «хотя бы один».
+  По ревью этапа 7 (мутационное тестирование): `BillingRaceTest::testIntentIsCommittedBeforeDirectDebit` — инвариант 2
+  явно (мутант «намерение в одной транзакции с HTTP» раньше ловился только через 50 с lock wait timeout, теперь — сразу);
+  `NotificationCest::redeliveredUnregisteredDoesNotUndoOptIn` — К5 там, где повтор останавливает только дедуп
+  (без него К5 оставался зелёным: проверка устаревших событий поглощала повтор).
+- [x] **T7.6** Сквозной smoke против настоящего `platform-mock` (В25): `scripts/smoke.sh` — opt-in нового MSISDN, два
+  `POST /admin/billing/run` → в `GET /admin/charges` мока ровно одно `S1000` с `DP-{id}-{date}`; второй подписчик с
+  per-subscriber `E1326` → прогон → все попытки с одним id. Запускается из `scripts/check.sh` после тестов на стеке
+  `BILLING_SCHEDULER_ENABLED=0 docker compose up -d --wait` (≈6 с).
+  **Готово:** `bash scripts/check.sh` зелёный вместе со smoke; smoke падает с понятным сообщением на мутанте
+  «новый `externalTrxId` на каждую попытку».
 
 ### Этап 8 — документация и сдача
 - [ ] **T8.1** README: запуск, переменные, `curl` для каждого сценария (opt-in, успех, E1326, дубль вебхука, STOP), SQL/эндпоинт для финансиста.
@@ -162,6 +179,10 @@
   абонент уже INACTIVE, и повтор ничего не шлёт платформе. MO без id, повтор распознаётся только по состоянию (В22).
   `STOP.`, `ＳＴＯＰ` и т.п. не распознаём намеренно: точное слово исключает случайную отписку свободным текстом,
   а нераспознанное MO безопасно (S1000, ничего не меняем).
+  Из ревью этапа 7 (не тестируется, описать): повторная проверка «день закрыт» под блокировкой в
+  `BillingService::openAttempt` — защита в глубину; при `GET_LOCK` и выборке кандидатов без закрытых дней она
+  недостижима тестом (мутант без неё выживает). Жёсткие таймауты curl (`HttpPlatformClient`: `CURLOPT_CONNECTTIMEOUT`,
+  `CURLOPT_TIMEOUT`) автотестом не проверены; от них зависит, как долго держится `FOR UPDATE` строки подписчика.
 - [ ] **T8.3** Проверка секретов: `git grep -i password` — только env/примеры; логи без пароля и полных MSISDN.
 - [ ] **T8.4** Финальный прогон с нуля (свежий `git clone` в другую папку) + acceptance-чек-лист задания.
   **Готово:** все пункты acceptance checklist задания отмечены.
@@ -185,18 +206,18 @@ functional = `tests/Functional` (HTTP-эндпоинты service), manual = пр
 | К2 | Повторный opt-in | К1 ещё раз | 200/409; вызовов платформы и SMS не прибавилось | functional `SubscriptionCest::repeatedOptInIsNoop` |
 | К3 | Успешное списание | мок: S1000; `billing/run` | 1 списание в моке; `billing_day` CHARGED; `charge_attempt` с `referenceId`; receipt SMS содержит `referenceId` | unit `BillingServiceTest::testSuccessChargesOnceAndSendsReceipt` |
 | К4 | Двойной прогон | К3, затем `billing/run` ещё раз | В моке по-прежнему 1 списание; новых `charge_attempt` нет | unit `BillingServiceTest::testSecondRunSameDayDoesNotCharge` |
-| К5 | Дубль вебхука | `POST /admin/notify {"subscriberId":"tel:1000000001","status":"REGISTERED","times":2}`, затем `billing/run` | Состояние A не изменилось; 1 запись `notification_event`; списаний ровно столько же, сколько без дубля | functional `NotificationCest::duplicateRegisteredDoesNotChargeTwice` |
-| К6 | E1326 в пределах дня | мок: «следующие 2 = E1326», потом S1000 | 3 попытки с одним `DP-1-20261208`; итог CHARGED; A = ACTIVE | unit `BillingServiceTest::testInsufficientBalanceRetriesWithSameTrxId` |
+| К5 | Дубль вебхука | `POST /admin/notify {"subscriberId":"tel:1000000001","status":"REGISTERED","times":2}`, затем `billing/run` | Состояние A не изменилось; 1 запись `notification_event`; списаний ровно столько же, сколько без дубля | functional `NotificationCest::duplicateRegisteredDoesNotChargeTwice`, `redeliveredUnregisteredDoesNotUndoOptIn`; сквозной — `scripts/smoke.sh` (К4) |
+| К6 | E1326 в пределах дня | мок: «следующие 2 = E1326», потом S1000 | 3 попытки с одним `DP-1-20261208`; итог CHARGED; A = ACTIVE | unit `BillingServiceTest::testInsufficientBalanceRetriesWithSameTrxId`; лимиты (В21) — `testThrottlingDoesNotUseBalanceAttempts`, `testBalanceAttemptLimitCoversTheWholeDay` |
 | К7 | Grace → SUSPENDED | мок: E1326 всегда; `billing/run --date` для 08, 09, 10 декабря | после 08: GRACE, grace_days=1; после 09: 2; после 10: SUSPENDED; 11-го не списываем; id `DP-1-20261208/09/10` | unit `GracePolicyTest::testThreeUnpaidDaysSuspend` |
 | К8 | Возврат из grace | К7 два дня, затем S1000 на 10-е | A = ACTIVE, grace_days=0 | unit `GracePolicyTest::testSuccessResetsGrace` |
 | К9 | E1308 | мок: E1308 | 1 попытка, без повторов; A = SUSPENDED; следующий прогон пропускает A | unit `BillingServiceTest::testPermanentErrorSuspendsWithoutRetry` |
 | К10 | E1337 / потерянный ответ | мок списал `DP-1-20261208`, а service получил таймаут (UNKNOWN); повторный прогон | повтор с тем же id → E1337 → день CHARGED (флаг сверки), второго списания в моке нет | unit `BillingServiceTest::testDuplicateAfterLostResponseMarksCharged` |
 | К11 | Статус | `GET /subscriptions/tel:1000000001` | статус, grace_days, сегодняшнее списание с `referenceId` или его отсутствие | functional `SubscriptionCest::statusShowsTodayCharge` |
 | К12 | STOP | `POST /admin/mo {"sourceAddress":"tel:1000000001","message":" stop "}`, затем `billing/run` | вызов `action:"0"`; A = INACTIVE; goodbye SMS; списание пропущено | functional `MoCest::stopOptsOutAndBillingSkips` |
-| К13 | Гонка STOP vs charge | тест: STOP коммитится между выборкой кандидатов и блокировкой | job перепроверяет под блокировкой и пропускает A; 0 списаний; строка подписчика заблокирована всё время Direct Debit (проба `FOR UPDATE NOWAIT` с другого соединения падает) | unit `BillingRaceTest::testOptOutBetweenSelectAndLockSkipsCharge`, `BillingRaceTest::testSubscriberRowIsLockedDuringDirectDebit` |
+| К13 | Гонка STOP vs charge | тест: STOP коммитится между выборкой кандидатов и блокировкой | job перепроверяет под блокировкой и пропускает A; 0 списаний; строка подписчика заблокирована всё время Direct Debit (проба `FOR UPDATE NOWAIT` с другого соединения падает) | unit `BillingRaceTest::testOptOutBetweenSelectAndLockSkipsCharge`, `testOptOutBetweenIntentAndChargeCancels`, `testSubscriberRowIsLockedDuringDirectDebit` |
 | К14 | Маскированный алиас | вебхук REGISTERED с `subscriberId = "tel:B%3CmaskedXYZ"`, затем `billing/run` | создаётся/активируется подписчик, списание идёт с этим алиасом, ничего не парсится | functional `NotificationCest::maskedAliasIsTreatedAsOpaque` |
 | К15 | Невалидный ввод | opt-in `"msisdn":"1000000001"`, `"tel:12ab"`, пустое | 422, к платформе не обращаемся | unit `InputValidatorTest` + functional `SubscriptionCest::invalidMsisdnRejected` |
-| К16 | Рестарт | `charge_attempt` PENDING (процесс упал до ответа), рестарт, `billing/run` | дозавершение тем же id; итог в моке — не больше 1 списания. Если до рестарта пришёл STOP — к платформе не обращаемся, попытка `UNKNOWN` на сверку, день `SKIPPED` (В17) | unit `BillingServiceTest::testRestartResumesPendingWithSameTrxId`, `testRestartAfterOptOutDoesNotCallPlatform` |
+| К16 | Рестарт | `charge_attempt` PENDING (процесс упал до ответа), рестарт, `billing/run` | дозавершение тем же id; итог в моке — не больше 1 списания. Если до рестарта пришёл STOP — к платформе не обращаемся, попытка `UNKNOWN` на сверку, день `SKIPPED` (В17) | unit `BillingServiceTest::testRestartResumesPendingWithSameTrxId`, `testRestartAfterOptOutDoesNotCallPlatform`; незакрытый прошлый день (В14) — `testRestartResumesPreviousDayWithItsOwnTrxId`; параллельный прогон — `BillingRaceTest::testConcurrentRunExitsWithoutTouchingTheDay`; намерение закоммичено до HTTP (инвариант 2) — `BillingRaceTest::testIntentIsCommittedBeforeDirectDebit` |
 | К17 | Секреты | `docker compose logs` после К1–К12 | нет значения `PLATFORM_PASSWORD`, MSISDN замаскированы | manual + `scripts/check.sh` (литералы в коде) |
 | К18 | Классификация кодов | каждый код §E + сетевая ошибка/5xx | S1000→ok; E1326, E1318→retry-able; E1308→permanent; E1337→duplicate; прочее→unknown | unit `ChargeCodeClassifierTest` (data provider) |
 | К19 | E1318 (throttle) | мок: «следующие 2 = E1318», потом S1000; отдельно — E1318 три раза подряд, затем повторный прогон | 3 попытки с одним id и backoff между ними; итог CHARGED; grace не меняется. При исчерпании день остаётся `IN_PROGRESS`, A = ACTIVE, следующий прогон списывает тем же id (В15) | unit `BillingServiceTest::testThrottledRetriesWithBackoff`, `testThrottledExhaustedLeavesDayOpen` |

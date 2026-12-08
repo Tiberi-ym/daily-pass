@@ -116,6 +116,32 @@ final class BillingRaceTest extends BillingTestCase
     }
 
     /**
+     * Invariant 2 / В13: the intent is committed before the HTTP call, so a crash during Direct
+     * Debit leaves an open day and a PENDING attempt for the next run. Read from another
+     * connection, which sees only committed rows.
+     */
+    public function testIntentIsCommittedBeforeDirectDebit(): void
+    {
+        $this->createSubscriber();
+
+        $seenDuringDebit = [];
+        $this->platform->onDebit = static function (string $trxId) use (&$seenDuringDebit): void {
+            $other = clone Yii::$app->db;
+            try {
+                $seenDuringDebit[] = [
+                    (new Query())->select('outcome')->from('billing_day')->where(['external_trx_id' => $trxId])->scalar($other),
+                    (new Query())->select('status')->from('charge_attempt')->where(['external_trx_id' => $trxId])->column($other),
+                ];
+            } finally {
+                $other->close();
+            }
+        };
+        $this->billing()->runForDate(self::DAY);
+
+        $this->assertSame([['IN_PROGRESS', ['PENDING']]], $seenDuringDebit);
+    }
+
+    /**
      * A real STOP from another process: SubscriptionService::optOut on its own connection, so it
      * commits independently of the job and takes the same subscriber row lock.
      */

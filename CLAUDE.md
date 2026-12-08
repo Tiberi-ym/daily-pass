@@ -33,7 +33,7 @@ service/            # Yii2: подписки, вебхуки, биллинг
   config/{env,common,web,console}.php  components/ controllers/ migrations/ tests/
 platform-mock/      # Yii2: мок Carrier Platform + admin-эндпоинты (та же структура, без тестов)
 docker/mysql/init/  # 01-databases.sh: daily_pass_test, platform_mock + пользователь мока
-scripts/            # check.sh (проверки), claude-stop-hook.sh
+scripts/            # check.sh (проверки), smoke.sh (end-to-end против мока), claude-stop-hook.sh
 .githooks/          # pre-commit → scripts/check.sh
 README.md  DECISIONS.md  PLAN.md  ASSIGNMENT_SHORT.md
 ```
@@ -73,8 +73,9 @@ README.md  DECISIONS.md  PLAN.md  ASSIGNMENT_SHORT.md
 docker compose up --build -d --wait                         # всё поднять (health: :8080/health, :8081/health)
 docker compose run --rm service bin/test.sh                 # тесты service на daily_pass_test
 docker compose run --rm service bin/test.sh Functional      # один suite / тест — аргументы codecept run
-bash scripts/check.sh                                       # всё: гигиена + php -l + тесты (≈15 с)
+bash scripts/check.sh                                       # всё: гигиена + php -l + тесты + smoke против мока
 CHECK_FAST=1 bash scripts/check.sh                          # только гигиена, без Docker
+BILLING_SCHEDULER_ENABLED=0 docker compose up -d --wait && bash scripts/smoke.sh   # только smoke (В25)
 git config core.hooksPath .githooks                         # включить pre-commit (один раз на клон)
 docker compose exec service php yii billing/run                     # прогнать биллинг вручную
 docker compose exec service php yii billing/run --date=2026-12-08   # за конкретный день
