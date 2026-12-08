@@ -11,7 +11,7 @@ use yii\db\IntegrityException;
 use yii\db\Query;
 
 /**
- * Opt-in (F1), subscription notifications (F2) and the subscriber's state (F5).
+ * Opt-in (F1), subscription notifications (F2), opt-out by STOP (F4) and the subscriber's state (F5).
  * Every status change happens under SELECT ... FOR UPDATE of the subscriber row — the lock
  * billing and opt-out take too.
  */
@@ -49,7 +49,7 @@ final class SubscriptionService
                 'status' => 'ACTIVE',
                 'grace_days' => 0,
                 // A notification sent before this moment must not undo the opt-in.
-                'last_event_at' => (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format(self::EVENT_TIME_FORMAT),
+                'last_event_at' => self::now(),
             ], ['id' => $id])->execute();
 
             return OptInResult::Activated;
@@ -66,6 +66,56 @@ final class SubscriptionService
         }
 
         return $result;
+    }
+
+    /**
+     * F4, an MO "STOP". Under the subscriber row lock billing takes, so a charge either finished
+     * before the STOP or sees INACTIVE. A subscriber already INACTIVE (a redelivered MO, which §C
+     * cannot identify) is left alone. A STOP from a ref we do not know yet may precede the
+     * platform's REGISTERED: it is kept as an INACTIVE row, which REGISTERED never activates (В18),
+     * and gets no goodbye SMS, as it was never welcomed (В22). The STOP takes effect even if the
+     * platform refuses action "0" or does not answer (В23).
+     *
+     * @return bool whether this call opted the subscriber out
+     */
+    public function optOut(string $subscriberRef): bool
+    {
+        $db = Yii::$app->db;
+        [$id, $created] = $this->ensureSubscriber($subscriberRef);
+        $previous = $db->transaction(function () use ($db, $id, $created, $subscriberRef): ?string {
+            $status = $this->lock($id)['status'];
+            if ($status === 'INACTIVE' && !$created) {
+                return null;
+            }
+
+            $response = $this->platform->subscription($subscriberRef, false);
+            $code = $response->statusCode();
+            if ($response->isConfigurationError()) {
+                Yii::error("opt-out of subscriber #$id: platform refused the request ($code): check the platform configuration", __CLASS__);
+            } elseif ($code !== 'S1000') {
+                Yii::warning("opt-out of subscriber #$id not confirmed by the platform: " . ($code ?? 'no response'), __CLASS__);
+            }
+
+            $db->createCommand()->update('subscriber', [
+                'status' => 'INACTIVE',
+                // Audit of the last status change; a later notification is compared with it.
+                'last_event_at' => self::now(),
+            ], ['id' => $id])->execute();
+
+            return $created ? 'unknown' : $status;
+        });
+
+        if ($previous === null) {
+            Yii::info("STOP from subscriber #$id ignored: already INACTIVE", __CLASS__);
+
+            return false;
+        }
+        Yii::info("subscriber #$id opted out ($previous -> INACTIVE)", __CLASS__);
+        if (!$created) {
+            $this->sms->send($id, $subscriberRef, 'GOODBYE', 'You have unsubscribed from Daily Pass and will not be charged again.');
+        }
+
+        return true;
     }
 
     /**
@@ -231,6 +281,12 @@ final class SubscriptionService
         )->execute();
 
         return [(int) $db->getLastInsertID(), $affected === 1];
+    }
+
+    /** Our own status change, as last_event_at stores it. */
+    private static function now(): string
+    {
+        return (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format(self::EVENT_TIME_FORMAT);
     }
 
     /** @return array{status: string, last_event_at: string|null} */

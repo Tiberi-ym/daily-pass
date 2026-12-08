@@ -85,4 +85,31 @@ final class SubscriptionRaceTest extends BillingTestCase
         $this->assertCount(1, $this->platform->subscriptionCalls);
         $this->assertCount(1, $this->platform->sms, 'one welcome SMS');
     }
+
+    /**
+     * STOP holds the subscriber row lock while it tells the platform, the same lock billing takes:
+     * no Direct Debit for this subscriber can start until INACTIVE is committed.
+     */
+    public function testOptOutHoldsRowLockDuringPlatformCall(): void
+    {
+        $id = $this->createSubscriber();
+        $lockedDuringCall = [];
+        $this->platform->onSubscription = static function () use ($id, &$lockedDuringCall): void {
+            $other = clone Yii::$app->db;
+            try {
+                $other->createCommand('SELECT id FROM subscriber WHERE id = :id FOR UPDATE NOWAIT', [':id' => $id])
+                    ->queryScalar();
+                $lockedDuringCall[] = false;
+            } catch (Exception $e) {
+                $lockedDuringCall[] = ($e->errorInfo[1] ?? null) === self::ER_LOCK_NOWAIT;
+            } finally {
+                $other->close();
+            }
+        };
+
+        $this->assertTrue((new SubscriptionService($this->platform))->optOut(self::REF));
+
+        $this->assertSame([true], $lockedDuringCall);
+        $this->assertSame('INACTIVE', $this->subscriber($id)['status']);
+    }
 }

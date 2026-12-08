@@ -30,8 +30,6 @@ final class BillingService
     private const BACKOFF_JITTER_MICROSECONDS = 500_000;
     /** Platform-supplied values are stored in VARCHAR(64) columns of charge_attempt. */
     private const MAX_PLATFORM_VALUE_LENGTH = 64;
-    /** Codes the platform (our mock) uses for a request it refused: our configuration is wrong. */
-    private const CONFIGURATION_ERROR_CODES = ['E1300', 'E1312'];
 
     private readonly SmsService $sms;
     /** @var Closure(int $microseconds): void */
@@ -334,7 +332,7 @@ final class BillingService
                     // Retried by the next run with the same id, never within this one (В15).
                     $dayOpen = true;
                     $code = $response->statusCode();
-                    if (in_array($code, self::CONFIGURATION_ERROR_CODES, true)) {
+                    if ($response->isConfigurationError()) {
                         Yii::error("$trxId: platform refused the request ($code): check the platform configuration", __CLASS__);
                     } else {
                         Yii::warning("$trxId: unknown outcome (" . ($code ?? 'no valid response') . ')', __CLASS__);

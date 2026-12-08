@@ -22,7 +22,7 @@ final class FakePlatformClient implements PlatformClient
     public string $defaultDebitCode = 'S1000';
     /** referenceId of a successful charge = prefix + externalTrxId. */
     public string $referencePrefix = 'REF-';
-    /** Answer to every /subscription/send call. */
+    /** Answer to every /subscription/send call: a status code or TIMEOUT. */
     public string $subscriptionCode = 'S1000';
     /** @var (Closure(): void)|null runs at the start of every /subscription/send call */
     public ?Closure $onSubscription = null;
@@ -66,6 +66,9 @@ final class FakePlatformClient implements PlatformClient
         $this->subscriptionCalls[] = ['subscriberRef' => $subscriberRef, 'optIn' => $optIn];
         if ($this->onSubscription !== null) {
             ($this->onSubscription)();
+        }
+        if ($this->subscriptionCode === self::TIMEOUT) {
+            return PlatformResponse::transportError('Operation timed out');
         }
         if ($this->subscriptionCode !== 'S1000') {
             return new PlatformResponse(200, ['statusCode' => $this->subscriptionCode, 'statusDetail' => 'fake']);

@@ -21,11 +21,8 @@ class PlatformController extends Controller
     public function actionNotification(): array
     {
         $body = Yii::$app->request->bodyParams;
-        $applicationId = $body['applicationId'] ?? null;
-        if (!is_string($applicationId) || !hash_equals(Yii::$app->params['platformApplicationId'], $applicationId)) {
-            Yii::warning('notification rejected: unknown applicationId', __METHOD__);
-
-            return $this->reply(401, 'E1312', 'Invalid applicationId');
+        if (!$this->isOurApplication($body)) {
+            return $this->unauthorized();
         }
 
         $subscriberRef = $body['subscriberId'] ?? null;
@@ -48,9 +45,57 @@ class PlatformController extends Controller
         return $this->reply(200, 'S1000', 'Success');
     }
 
+    /**
+     * §C inbound SMS. "STOP", in any case and with any surrounding spaces, opts the sender out; any
+     * other text is acknowledged and changes nothing. The sender is an opaque alias, like subscriberId.
+     */
+    public function actionMo(): array
+    {
+        $body = Yii::$app->request->bodyParams;
+        if (!$this->isOurApplication($body)) {
+            return $this->unauthorized();
+        }
+
+        $subscriberRef = $body['sourceAddress'] ?? null;
+        if (!is_string($subscriberRef) || !InputValidator::isSubscriberRef($subscriberRef)) {
+            return $this->invalid('sourceAddress');
+        }
+        $message = $body['message'] ?? null;
+        if (!is_string($message)) {
+            return $this->invalid('message');
+        }
+
+        // Any Unicode space (a no-break space from a phone keyboard too) is collapsed and trimmed;
+        // strtoupper folds ASCII only, so "STOP." or full-width letters are not a STOP.
+        $text = strtoupper(trim((string) preg_replace('/[\s\p{Z}]+/u', ' ', $message)));
+        if ($text === 'STOP') {
+            (new SubscriptionService(Yii::$app->get('platform')))->optOut($subscriberRef);
+        } else {
+            // The text itself is the subscriber's: not logged.
+            Yii::info('unrecognized MO ignored', __METHOD__);
+        }
+
+        return $this->reply(200, 'S1000', 'Success');
+    }
+
+    /** @param mixed $body the decoded JSON, not necessarily an object */
+    private function isOurApplication(mixed $body): bool
+    {
+        $applicationId = $body['applicationId'] ?? null;
+
+        return is_string($applicationId) && hash_equals(Yii::$app->params['platformApplicationId'], $applicationId);
+    }
+
+    private function unauthorized(): array
+    {
+        Yii::warning("{$this->action->id} rejected: unknown applicationId", __METHOD__);
+
+        return $this->reply(401, 'E1312', 'Invalid applicationId');
+    }
+
     private function invalid(string $field): array
     {
-        Yii::warning("notification rejected: invalid $field", __METHOD__);
+        Yii::warning("{$this->action->id} rejected: invalid $field", __METHOD__);
 
         return $this->reply(400, 'E1300', "Invalid or missing field: $field");
     }

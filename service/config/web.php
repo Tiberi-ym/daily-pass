@@ -30,6 +30,7 @@ return ArrayHelper::merge(require __DIR__ . '/common.php', [
                 // client percent-encodes it (Yii decodes the path, a raw "+" would become a space).
                 'GET subscriptions/<subscriberRef:.+>' => 'subscription/view',
                 'POST platform/notification' => 'platform/notification',
+                'POST platform/mo' => 'platform/mo',
                 'POST admin/billing/run' => 'admin/billing-run',
             ],
         ],

@@ -24,13 +24,7 @@ final class BillingRaceTest extends BillingTestCase
     {
         $id = $this->createSubscriber();
 
-        $commitStopElsewhere = static function () use ($id): void {
-            // A separate connection: its UPDATE is committed before the job takes the lock.
-            $other = clone Yii::$app->db;
-            $other->createCommand()->update('subscriber', ['status' => 'INACTIVE'], ['id' => $id])->execute();
-            $other->close();
-        };
-        $this->billing($commitStopElsewhere)->runForDate(self::DAY);
+        $this->billing(fn () => $this->optOutElsewhere())->runForDate(self::DAY);
 
         $this->assertSame([], $this->platform->debitCalls);
         $this->assertSame(0, $this->platform->successfulCharges());
@@ -38,6 +32,7 @@ final class BillingRaceTest extends BillingTestCase
         $this->assertFalse(
             (new Query())->from('charge_attempt')->where(['status' => 'SUCCESS'])->exists(),
         );
+        $this->assertOptedOutOnce();
     }
 
     /**
@@ -49,18 +44,13 @@ final class BillingRaceTest extends BillingTestCase
     {
         $id = $this->createSubscriber();
 
-        $commitStopElsewhere = static function () use ($id): void {
-            $other = clone Yii::$app->db;
-            $other->createCommand()->update('subscriber', ['status' => 'INACTIVE'], ['id' => $id])->execute();
-            $other->close();
-        };
-        $this->billing(beforeCharge: $commitStopElsewhere)->runForDate(self::DAY);
+        $this->billing(beforeCharge: fn () => $this->optOutElsewhere())->runForDate(self::DAY);
 
         $this->assertSame([], $this->platform->debitCalls);
         $this->assertSame('SKIPPED', $this->billingDay($id)['outcome']);
         $this->assertSame(['CANCELLED'], array_column($this->attempts($id), 'status'));
         $this->assertSame('INACTIVE', $this->subscriber($id)['status']);
-        $this->assertSame([], $this->platform->sms);
+        $this->assertOptedOutOnce();
     }
 
     /**
@@ -123,5 +113,29 @@ final class BillingRaceTest extends BillingTestCase
 
         $this->assertSame([true], $lockedDuringDebit);
         $this->assertSame(1, $this->platform->successfulCharges());
+    }
+
+    /**
+     * A real STOP from another process: SubscriptionService::optOut on its own connection, so it
+     * commits independently of the job and takes the same subscriber row lock.
+     */
+    private function optOutElsewhere(): void
+    {
+        $main = Yii::$app->db;
+        Yii::$app->set('db', clone $main);
+        try {
+            $this->assertTrue((new SubscriptionService($this->platform))->optOut(self::REF));
+        } finally {
+            Yii::$app->db->close();
+            Yii::$app->set('db', $main);
+        }
+    }
+
+    /** The platform was told once and the only SMS is the goodbye: no receipt, nothing charged. */
+    private function assertOptedOutOnce(): void
+    {
+        $this->assertSame([['subscriberRef' => self::REF, 'optIn' => false]], $this->platform->subscriptionCalls);
+        $this->assertCount(1, $this->platform->sms);
+        $this->assertSame(['GOODBYE'], (new Query())->select('type')->from('sms_log')->column());
     }
 }
