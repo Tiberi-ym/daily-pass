@@ -1,0 +1,178 @@
+# CLAUDE.md — Daily Pass (carrier-billing daily subscription)
+
+Тестовое задание: платная ежедневная подписка поверх мок-платформы оператора.
+Оригинал задания: `ASSIGNMENT_SHORT.md` (копия в корне репо).
+План, вопросы В1…Вn, чек-лист и контрольные примеры К1…Кn — в `PLAN.md`. Перед началом работы
+сверяться с ним; задачу отмечать `[x]` только после выполнения её критерия «готово».
+
+**Главный приоритет — деньги.** Списать не более одного раза за billing-день при дублях
+вебхуков, повторных запусках job, ретраях и рестартах. Тонкий, доказуемо корректный срез
+важнее широты. Автор должен уметь объяснить каждую строку на созвоне → никакого
+«AI-мусора», неиспользуемого кода и лишних абстракций.
+
+Общение с пользователем — на русском. Код, комментарии, `README.md`, `DECISIONS.md`,
+сообщения коммитов — на английском (их читают проверяющие).
+
+---
+
+## Стек
+
+- PHP 8.3, **Yii2** (basic app template) — и `service/`, и `platform-mock/`.
+- **MySQL 8** (InnoDB) — один контейнер, две БД: `daily_pass` (service) и `platform_mock` (mock).
+- Тесты: **Codeception** (стандарт Yii2), unit + functional, против реальной MySQL (`daily_pass_test`).
+- Всё запускается `docker compose up` на чистой машине, где есть только Docker.
+
+## Структура репозитория
+
+```
+docker-compose.yml
+service/            # Yii2: подписки, вебхуки, биллинг
+  Dockerfile, docker/entrypoint.sh
+  config/ controllers/ models/ components/ commands/ migrations/ tests/
+platform-mock/      # Yii2: мок Carrier Platform + мини-UI/admin-эндпоинты
+  Dockerfile, docker/entrypoint.sh
+  ...
+docker/mysql/init/  # SQL для создания БД daily_pass, daily_pass_test, platform_mock
+README.md  DECISIONS.md  ASSIGNMENT_SHORT.md
+```
+
+## Docker / воспроизводимость (жёсткий gate)
+
+- `docker compose up` — без `.env`, без ручных шагов. Значения по умолчанию задаются в
+  compose через `${VAR:-default}`; `.env.example` документирует переменные.
+- `composer install` выполняется **в Dockerfile** (multi-stage `composer` image); `vendor/` не коммитим.
+- Entrypoint: дождаться MySQL (healthcheck + `depends_on: condition: service_healthy`),
+  `php yii migrate --interactive=0`, затем запуск веб-сервера.
+- Отдельный сервис `scheduler` (тот же образ service) — цикл `php yii billing/run` по
+  интервалу из env. Включается/выключается `BILLING_SCHEDULER_ENABLED`.
+- Порты наружу: service `8080`, mock `8081`. MySQL наружу **не публиковать** (или `3307`) —
+  на машине стоит OpenServer со своим MySQL на 3306.
+- **Окончания строк:** `core.autocrlf=true` на этой машине. В `.gitattributes` обязательно
+  `*.sh text eol=lf` (и Dockerfile) — иначе entrypoint с CRLF упадёт в Linux-контейнере
+  у проверяющего.
+- Перед сдачей: проверка с нуля — `docker compose down -v && docker compose build --no-cache && docker compose up`.
+
+## Команды
+
+```bash
+docker compose up --build                                   # всё поднять
+docker compose run --rm service vendor/bin/codecept run     # тесты service
+docker compose exec service php yii billing/run             # прогнать биллинг вручную
+docker compose exec service php yii billing/run --date=2026-12-08   # за конкретный день (демо/тесты)
+```
+
+---
+
+## Доменная модель (service)
+
+**subscriber**: `id` (PK, внутренний), `subscriber_ref` (строка от платформы, UNIQUE, **непрозрачная**),
+`status` ∈ `ACTIVE | GRACE | SUSPENDED | INACTIVE`, `grace_days`, `last_event_at`,
+`created_at`, `updated_at`.
+
+**charge_attempt** (журнал/аудит, append-only по смыслу): `id`, `subscriber_id`,
+`billing_date` (DATE), `external_trx_id`, `attempt_no`, `amount` (DECIMAL(10,2)), `currency`,
+`status` ∈ `PENDING | SUCCESS | FAILED_TRANSIENT | FAILED_PERMANENT | DUPLICATE | UNKNOWN`,
+`status_code`, `status_detail`, `internal_trx_id`, `reference_id`, `created_at`, `updated_at`.
+
+**billing_day** (одна строка на подписчика на день — замок «не более одного списания»):
+`UNIQUE(subscriber_id, billing_date)`, `external_trx_id` UNIQUE, `outcome` ∈ `IN_PROGRESS | CHARGED | NOT_CHARGED | SKIPPED`.
+
+**notification_event** (дедуп вебхуков): хэш/ключ `(subscriber_ref, status, timeStamp)` UNIQUE + сырой payload.
+
+**sms_log** (исходящие MT для аудита): тип (`WELCOME|RECEIPT|GOODBYE|...`), текст, статус ответа.
+
+Финансовый вопрос «был ли X списан сегодня и какой reference?» = один запрос к
+`billing_day ⋈ charge_attempt` → отдаётся эндпоинтом статуса.
+
+## Инварианты денег (не нарушать никогда)
+
+1. **externalTrxId детерминирован**: `DP-{subscriber.id}-{YYYYMMDD}` (внутренний PK, не MSISDN —
+   алиас может быть маскированным/длинным). Один id на (подписчик, billing-день).
+   Любой повтор в этот день (E1326, E1318, таймаут, рестарт) идёт **с тем же id**.
+   Новый id = только новый billing-день. Так дубль блокируется и нашей БД, и платформой (E1337).
+2. **Строка `billing_day` создаётся до HTTP-вызова** (INSERT с UNIQUE-ключом в транзакции).
+   Нарушение уникальности = день уже обрабатывается/обработан → пропуск.
+3. **Гонка opt-out vs charge**: в транзакции биллинга `SELECT ... FOR UPDATE` строки subscriber,
+   перепроверка `status IN (ACTIVE, GRACE)` под блокировкой, и блокировка держится до записи
+   результата Direct Debit. Opt-out берёт ту же блокировку. Итог: либо STOP закоммичен раньше →
+   job видит INACTIVE и пропускает; либо списание за сегодня завершено раньше STOP (легитимно).
+   HTTP-клиент с жёстким таймаутом (connect/read), чтобы блокировка не висела.
+4. **Неизвестный исход** (таймаут, сеть, 5xx, невалидный ответ) ≠ «не списано». Попытка остаётся
+   `UNKNOWN`, повтор только с тем же `externalTrxId`. На рестарте незавершённые дни дорабатываются
+   тем же id.
+5. **E1337** на нашем повторе трактуем как «уже списано ранее (ответ потерялся)» → день `CHARGED`,
+   без нового списания, помечаем для сверки. Не ретраим.
+6. Вебхук **никогда** не инициирует списание (`CHARGE`/`PENDING` — только логируем).
+7. Суммы — строка/DECIMAL с 2 знаками, никаких float. Сумма и валюта из env (`DAILY_FEE`, `CURRENCY`).
+8. Billing-день считается в таймзоне `BILLING_TZ` (env), не в TZ сервера.
+
+## Классификация кодов (§E)
+
+| Код | Класс | Действие |
+|---|---|---|
+| `S1000` | ok | `CHARGED`, сохранить `referenceId`, SMS-квитанция с `referenceId` |
+| `E1326` | retry-able (баланс) | bounded retries с backoff в пределах дня, тот же id → затем grace-политика |
+| `E1318` | retry-able (throttle) | backoff + jitter, тот же id; не влияет на grace |
+| `E1308` | permanent | `SUSPENDED`, без ретраев |
+| `E1337` | non-retry-able | см. инвариант 5 |
+| прочее / сеть | unknown | инвариант 4 |
+
+Классификатор — одна чистая функция/enum, покрытая unit-тестом на каждый код.
+
+## Политика E1326 (grace) — решено: Grace 3 дня
+
+- В течение billing-дня до 3 попыток (`E1326_MAX_ATTEMPTS`) с экспоненциальным backoff,
+  все с тем же `externalTrxId`.
+- Все попытки дня неуспешны → подписчик `GRACE` (доступ сохраняется), `grace_days++`.
+- Успешное списание в любой день → `ACTIVE`, `grace_days = 0`.
+- `grace_days` достиг `GRACE_DAYS_LIMIT` (=3, env) → `SUSPENDED`, дальше не списываем.
+- Долг за пропущенные дни **не взыскиваем** (каждый день — независимое списание).
+
+## Внешние эндпоинты service (черновик)
+
+- `POST /subscriptions` `{msisdn}` — opt-in (F1). Валидация `^tel:\d{8,15}$`. Повторный opt-in
+  активного — 200/409 без вызова платформы и без повторного welcome SMS.
+- `POST /platform/notification` — вебхук §B (F2), ответ `{"statusCode":"S1000",...}`.
+- `POST /platform/mo` — входящее SMS §C (F4), `STOP` (регистр/пробелы нормализуем).
+- `GET /subscriptions/{subscriberRef}` — статус + история списаний (F5).
+- `POST /admin/billing/run` — ручной запуск биллинга (демо).
+
+Валидация на границе: MSISDN строго только там, где его вводит наш пользователь (opt-in).
+В вебхуках/MO `subscriberId`/`sourceAddress` — **непрозрачный алиас**: проверяем только
+непустоту, длину и допустимый набор символов, ничего из него не парсим.
+
+## platform-mock
+
+- `/subscription/send`, `/sms/send`, `/caas/direct/debit` по контракту приложения.
+- Проверяет `applicationId`/`password` из env (те же значения, что у service).
+- Direct Debit: код ответа настраивается — глобально (env + admin), per-subscriber и
+  «следующие N запросов вернут X». Дедуп: id, уже успешно списанный, → `E1337`;
+  id с неуспешной попыткой можно повторить.
+- Хранит все SMS и списания → видны в мини-UI / `GET /admin/...`.
+- Admin-триггеры: отправить notification (`REGISTERED/UNREGISTERED`, с параметром `times` для
+  демо дубликата), отправить MO `STOP`.
+
+## Безопасность и логи
+
+- `applicationId`, `password` — только из env. Никогда не логировать тело запросов к платформе
+  целиком; MSISDN в логах маскировать.
+- Никаких реальных секретов в репо; дефолты в compose — явно демо-значения.
+
+## Тесты (обязательные, это баллы)
+
+- **charge-once**: два прогона job за один день → одно списание в мок/журнале; рестарт посреди
+  (`PENDING`/`UNKNOWN`) → дозавершение тем же id, без второго списания.
+- **duplicate webhook**: один и тот же `REGISTERED` дважды → одно состояние, ноль лишних списаний.
+- **retry classification**: каждый код §E → правильный класс и действие; E1308 не ретраится;
+  E1326 ретраится с тем же `externalTrxId`.
+- **opt-out vs charge race**: детерминированно — хук между выборкой кандидатов и блокировкой,
+  в котором коммитится STOP → job пропускает подписчика. Платформа в тестах — подменяемый
+  клиент (интерфейс `PlatformClient`) с программируемыми ответами.
+
+## Стиль кода
+
+- Маленькие классы: `PlatformClient` (HTTP), `ChargeCodeClassifier`, `BillingService`,
+  `SubscriptionService`, `SmsService`. Контроллеры тонкие.
+- Без мёртвого кода, без «на будущее». Комментарии — только «почему», не «что».
+- Out of scope (только упомянуть в DECISIONS.md): auth/SSO, мультивалютность, USSD, DLR,
+  Query Balance, прод-инфраструктура, красивый UI.
