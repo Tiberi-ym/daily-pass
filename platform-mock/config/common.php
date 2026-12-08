@@ -32,5 +32,7 @@ return [
         'password' => env('PLATFORM_PASSWORD'),
         // Where the mock pushes subscription notifications and MO messages.
         'serviceBaseUrl' => env('SERVICE_BASE_URL'),
+        // Direct Debit status code when no admin override applies.
+        'debitDefaultCode' => env('MOCK_DEBIT_DEFAULT_CODE'),
     ],
 ];

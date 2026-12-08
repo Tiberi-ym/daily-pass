@@ -25,6 +25,19 @@ return ArrayHelper::merge(require __DIR__ . '/common.php', [
             'cache' => false,
             'rules' => [
                 'GET health' => 'health/index',
+
+                // Platform API (the contract the service integrates with)
+                'POST subscription/send' => 'platform/subscription-send',
+                'POST sms/send' => 'platform/sms-send',
+                'POST caas/direct/debit' => 'platform/direct-debit',
+
+                // Admin API of the mock (demo and inspection)
+                'GET,POST admin/charge-config' => 'admin/charge-config',
+                'GET admin/charges' => 'admin/charges',
+                'GET admin/sms' => 'admin/sms',
+                'GET admin/subscriptions' => 'admin/subscriptions',
+                'POST admin/notify' => 'admin/notify',
+                'POST admin/mo' => 'admin/mo',
             ],
         ],
     ],

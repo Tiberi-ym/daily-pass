@@ -189,9 +189,18 @@ docker compose exec service php yii billing/run --date=2026-12-08   # за ко�
 - Direct Debit: код ответа настраивается — глобально (env + admin), per-subscriber и
   «следующие N запросов вернут X». Дедуп: id, уже успешно списанный, → `E1337`;
   id с неуспешной попыткой можно повторить.
-- Хранит все SMS и списания → видны в мини-UI / `GET /admin/...`.
+- Хранит все SMS, запросы подписки и списания → видны через JSON `GET /admin/...` (без HTML-UI).
 - Admin-триггеры: отправить notification (`REGISTERED/UNREGISTERED`, с параметром `times` для
   демо дубликата), отправить MO `STOP`.
+- Реализовано (этап 2): приоритет кода списания — очередь `next` > per-subscriber > глобальный
+  (строка `debit_rule` с ключом `*`) > env `MOCK_DEBIT_DEFAULT_CODE`. Принимается любой код
+  `^[SE]\d{4}$` (для демо «неизвестного» кода). Дедуп — UNIQUE `charge.charged_trx_id`
+  (заполнен только у S1000), так что и параллельные дубли дают ровно один S1000.
+- Собственные коды мока (не из §E): `E1312` + HTTP 401 — неверные credentials; `E1300` + HTTP 400 —
+  невалидное поле. Для service это «прочее» → unknown. `internalTrxId`/`referenceId` выводятся из id строки.
+- Admin `notify`/`mo` возвращают HTTP-статус и тело ответа service по каждой доставке (curl, таймауты 3/10 с).
+  Все `times` доставок — один и тот же payload с одним `timeStamp`.
+- Эндпоинты и `curl` — в README, раздел «Platform mock».
 
 ## Безопасность и логи
 

@@ -67,11 +67,11 @@
   **Готово (этап):** `docker compose down -v && docker compose build --no-cache && docker compose up` → `GET :8080/health` и `GET :8081/health` = 200; ни одного ручного шага.
 
 ### Этап 2 — platform-mock
-- [ ] **T2.1** `POST /subscription/send` (проверка credentials, ответ REGISTERED/UNREGISTERED).
-- [ ] **T2.2** `POST /sms/send` — сохраняет сообщения; `GET /admin/sms` — просмотр.
-- [ ] **T2.3** `POST /caas/direct/debit` — код из конфигурации (глобально / per-subscriber / «следующие N = X»), дедуп по успешному id → E1337, хранение списаний.
-- [ ] **T2.4** Admin: `POST /admin/charge-config`, `POST /admin/notify` (`status`, `times`), `POST /admin/mo` (STOP), `GET /admin/charges`.
-- [ ] **T2.5** Неверный пароль → ошибка, пароль в логи не попадает.
+- [x] **T2.1** `POST /subscription/send` (проверка credentials, ответ REGISTERED/UNREGISTERED).
+- [x] **T2.2** `POST /sms/send` — сохраняет сообщения; `GET /admin/sms` — просмотр.
+- [x] **T2.3** `POST /caas/direct/debit` — код из конфигурации (глобально / per-subscriber / «следующие N = X»), дедуп по успешному id → E1337, хранение списаний.
+- [x] **T2.4** Admin: `POST /admin/charge-config`, `POST /admin/notify` (`status`, `times`), `POST /admin/mo` (STOP), `GET /admin/charges`.
+- [x] **T2.5** Неверный пароль → ошибка, пароль в логи не попадает.
   **Готово:** каждый эндпоинт проверен `curl` из README; мок отдаёт S1000/E1326/E1308/E1337/E1318 по настройке.
 
 ### Этап 3 — ядро service (+ красные тесты на деньги)

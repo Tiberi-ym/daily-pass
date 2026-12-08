@@ -68,6 +68,7 @@ services:
       DB_USER: ${MOCK_DB_USER:-platform_mock}
       DB_PASSWORD: ${MOCK_DB_PASSWORD:-platform-mock-demo}
       SERVICE_BASE_URL: http://service
+      MOCK_DEBIT_DEFAULT_CODE: ${MOCK_DEBIT_DEFAULT_CODE:-S1000}
     ports:
       - "${PLATFORM_MOCK_PORT:-8081}:80"
     depends_on:

@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "fc79538b2985d4b5cb5b1e35f474c6a6",
+    "content-hash": "973b2cfaf27861c89648d37d2223dd96",
     "packages": [
         {
             "name": "cebe/markdown",
@@ -341,6 +341,7 @@
     "prefer-lowest": false,
     "platform": {
         "php": "^8.3",
+        "ext-curl": "*",
         "ext-json": "*",
         "ext-pdo": "*"
     },
