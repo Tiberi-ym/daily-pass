@@ -49,12 +49,17 @@
 ### Этап 0 — подготовка
 - [ ] **T0.1** `.gitattributes` (LF для `*.sh`, Dockerfile), `.gitignore`, `.env.example`, копия задания.
   **Готово:** `git ls-files --eol` показывает `lf` для скриптов.
+- [x] **T0.2** `scripts/check.sh` (LF и атрибут `eol=lf` у скриптов/Dockerfile; запрет `vendor/`, `.env`;
+  литералы паролей/`applicationId` в PHP вне тестов) + `.githooks/pre-commit`, `core.hooksPath=.githooks`.
+  **Готово:** коммит с CRLF-скриптом или паролем в PHP блокируется; чистое дерево проходит.
 
 ### Этап 1 — каркас (поднимается с нуля)
 - [ ] **T1.1** `docker-compose.yml`: `mysql` (healthcheck), `service`, `scheduler`, `platform-mock`; init-SQL для трёх БД.
 - [ ] **T1.2** `service/`: Yii2 basic, Dockerfile (multi-stage composer), entrypoint: ожидание БД → `migrate` → web.
 - [ ] **T1.3** `platform-mock/`: то же.
 - [ ] **T1.4** Конфиг только из env (`PLATFORM_BASE_URL`, `PLATFORM_APP_ID`, `PLATFORM_PASSWORD`, `DAILY_FEE`, `CURRENCY`, `BILLING_TZ`, `GRACE_DAYS_LIMIT`, `E1326_MAX_ATTEMPTS`, `BILLING_SCHEDULER_ENABLED`, …).
+- [ ] **T1.5** В `scripts/check.sh`: `php -l` изменённых PHP-файлов и прогон Codeception через `docker compose run`.
+- [ ] **T1.6** Хук Claude Code (`Stop`) в `.claude/settings.json`, запускающий `scripts/check.sh`.
   **Готово (этап):** `docker compose down -v && docker compose build --no-cache && docker compose up` → `GET :8080/health` и `GET :8081/health` = 200; ни одного ручного шага.
 
 ### Этап 2 — platform-mock
@@ -65,12 +70,13 @@
 - [ ] **T2.5** Неверный пароль → ошибка, пароль в логи не попадает.
   **Готово:** каждый эндпоинт проверен `curl` из README; мок отдаёт S1000/E1326/E1308/E1337/E1318 по настройке.
 
-### Этап 3 — ядро service
+### Этап 3 — ядро service (+ красные тесты на деньги)
 - [ ] **T3.1** Миграции: `subscriber`, `billing_day`, `charge_attempt`, `notification_event`, `sms_log` с UNIQUE-ключами из CLAUDE.md.
 - [ ] **T3.2** `PlatformClient` (интерфейс + HTTP-реализация, таймауты, маскирование в логах) и `FakePlatformClient` для тестов.
 - [ ] **T3.3** `ChargeCodeClassifier` (S1000 / retry-able / permanent / duplicate / unknown).
 - [ ] **T3.4** Валидаторы: MSISDN `^tel:\d{8,15}$`, непрозрачный алиас, сумма 2 знака.
-  **Готово:** unit-тесты классификатора и валидаторов зелёные.
+- [ ] **T3.5** Тесты на К3, К4, К6–К10, К13, К16 написаны по §4 и падают (реализации ещё нет).
+  **Готово:** unit-тесты классификатора (К18) и валидаторов зелёные; тесты T3.5 существуют и красные по понятной причине.
 
 ### Этап 4 — F1, F2, F5
 - [ ] **T4.1** `POST /subscriptions` — opt-in, ACTIVE, welcome SMS; повторный — без вызова платформы и SMS.
@@ -113,22 +119,29 @@
 Дата по умолчанию: billing-день `2026-12-08`, `BILLING_TZ=UTC`, `DAILY_FEE=5.00`, `CURRENCY=XTS`.
 Подписчик A — `tel:1000000001` (после opt-in `subscriber.id = 1`, id транзакции `DP-1-20261208`).
 
-| # | Сценарий | Шаги | Ожидаемый результат |
-|---|---|---|---|
-| К1 | Opt-in | `POST /subscriptions {"msisdn":"tel:1000000001"}` | 201; A = ACTIVE; в моке 1 вызов `/subscription/send action:"1"` и 1 welcome SMS |
-| К2 | Повторный opt-in | К1 ещё раз | 200/409; вызовов платформы и SMS не прибавилось |
-| К3 | Успешное списание | мок: S1000; `billing/run` | 1 списание в моке; `billing_day` CHARGED; `charge_attempt` с `referenceId`; receipt SMS содержит `referenceId` |
-| К4 | Двойной прогон | К3, затем `billing/run` ещё раз | В моке по-прежнему 1 списание; новых `charge_attempt` нет |
-| К5 | Дубль вебхука | `POST /admin/notify {"subscriberId":"tel:1000000001","status":"REGISTERED","times":2}`, затем `billing/run` | Состояние A не изменилось; 1 запись `notification_event`; списаний ровно столько же, сколько без дубля |
-| К6 | E1326 в пределах дня | мок: «следующие 2 = E1326», потом S1000 | 3 попытки с одним `DP-1-20261208`; итог CHARGED; A = ACTIVE |
-| К7 | Grace → SUSPENDED | мок: E1326 всегда; `billing/run --date` для 08, 09, 10 декабря | после 08: GRACE, grace_days=1; после 09: 2; после 10: SUSPENDED; 11-го не списываем; id `DP-1-20261208/09/10` |
-| К8 | Возврат из grace | К7 два дня, затем S1000 на 10-е | A = ACTIVE, grace_days=0 |
-| К9 | E1308 | мок: E1308 | 1 попытка, без повторов; A = SUSPENDED; следующий прогон пропускает A |
-| К10 | E1337 / потерянный ответ | мок списал `DP-1-20261208`, а service получил таймаут (UNKNOWN); повторный прогон | повтор с тем же id → E1337 → день CHARGED (флаг сверки), второго списания в моке нет |
-| К11 | Статус | `GET /subscriptions/tel:1000000001` | статус, grace_days, сегодняшнее списание с `referenceId` или его отсутствие |
-| К12 | STOP | `POST /admin/mo {"sourceAddress":"tel:1000000001","message":" stop "}`, затем `billing/run` | вызов `action:"0"`; A = INACTIVE; goodbye SMS; списание пропущено |
-| К13 | Гонка STOP vs charge | тест: STOP коммитится между выборкой кандидатов и блокировкой | job перепроверяет под блокировкой и пропускает A; 0 списаний |
-| К14 | Маскированный алиас | вебхук REGISTERED с `subscriberId = "tel:B%3CmaskedXYZ"`, затем `billing/run` | создаётся/активируется подписчик, списание идёт с этим алиасом, ничего не парсится |
-| К15 | Невалидный ввод | opt-in `"msisdn":"1000000001"`, `"tel:12ab"`, пустое | 422, к платформе не обращаемся |
-| К16 | Рестарт | `charge_attempt` PENDING (процесс упал до ответа), рестарт, `billing/run` | дозавершение тем же id; итог в моке — не больше 1 списания |
-| К17 | Секреты | `docker compose logs` после К1–К12 | нет значения `PLATFORM_PASSWORD`, MSISDN замаскированы |
+**Правило:** тесты на денежные примеры (К3, К4, К6–К10, К13, К16, К18) пишутся и должны падать
+**до** реализации этапов 5–6 — сразу после этапа 3. Остальные — вместе с реализацией этапа.
+Имена тестов — рабочие, уточняются при создании; при переименовании обновить столбец «Тест».
+Типы: unit = `tests/unit` (сервисы с `FakePlatformClient`, реальная MySQL),
+functional = `tests/functional` (HTTP-эндпоинты service), manual = проверка руками по README.
+
+| # | Сценарий | Шаги | Ожидаемый результат | Тест |
+|---|---|---|---|---|
+| К1 | Opt-in | `POST /subscriptions {"msisdn":"tel:1000000001"}` | 201; A = ACTIVE; в моке 1 вызов `/subscription/send action:"1"` и 1 welcome SMS | functional `SubscriptionCest::optInActivatesAndSendsWelcome` |
+| К2 | Повторный opt-in | К1 ещё раз | 200/409; вызовов платформы и SMS не прибавилось | functional `SubscriptionCest::repeatedOptInIsNoop` |
+| К3 | Успешное списание | мок: S1000; `billing/run` | 1 списание в моке; `billing_day` CHARGED; `charge_attempt` с `referenceId`; receipt SMS содержит `referenceId` | unit `BillingServiceTest::testSuccessChargesOnceAndSendsReceipt` |
+| К4 | Двойной прогон | К3, затем `billing/run` ещё раз | В моке по-прежнему 1 списание; новых `charge_attempt` нет | unit `BillingServiceTest::testSecondRunSameDayDoesNotCharge` |
+| К5 | Дубль вебхука | `POST /admin/notify {"subscriberId":"tel:1000000001","status":"REGISTERED","times":2}`, затем `billing/run` | Состояние A не изменилось; 1 запись `notification_event`; списаний ровно столько же, сколько без дубля | functional `NotificationCest::duplicateRegisteredDoesNotChargeTwice` |
+| К6 | E1326 в пределах дня | мок: «следующие 2 = E1326», потом S1000 | 3 попытки с одним `DP-1-20261208`; итог CHARGED; A = ACTIVE | unit `BillingServiceTest::testInsufficientBalanceRetriesWithSameTrxId` |
+| К7 | Grace → SUSPENDED | мок: E1326 всегда; `billing/run --date` для 08, 09, 10 декабря | после 08: GRACE, grace_days=1; после 09: 2; после 10: SUSPENDED; 11-го не списываем; id `DP-1-20261208/09/10` | unit `GracePolicyTest::testThreeUnpaidDaysSuspend` |
+| К8 | Возврат из grace | К7 два дня, затем S1000 на 10-е | A = ACTIVE, grace_days=0 | unit `GracePolicyTest::testSuccessResetsGrace` |
+| К9 | E1308 | мок: E1308 | 1 попытка, без повторов; A = SUSPENDED; следующий прогон пропускает A | unit `BillingServiceTest::testPermanentErrorSuspendsWithoutRetry` |
+| К10 | E1337 / потерянный ответ | мок списал `DP-1-20261208`, а service получил таймаут (UNKNOWN); повторный прогон | повтор с тем же id → E1337 → день CHARGED (флаг сверки), второго списания в моке нет | unit `BillingServiceTest::testDuplicateAfterLostResponseMarksCharged` |
+| К11 | Статус | `GET /subscriptions/tel:1000000001` | статус, grace_days, сегодняшнее списание с `referenceId` или его отсутствие | functional `SubscriptionCest::statusShowsTodayCharge` |
+| К12 | STOP | `POST /admin/mo {"sourceAddress":"tel:1000000001","message":" stop "}`, затем `billing/run` | вызов `action:"0"`; A = INACTIVE; goodbye SMS; списание пропущено | functional `MoCest::stopOptsOutAndBillingSkips` |
+| К13 | Гонка STOP vs charge | тест: STOP коммитится между выборкой кандидатов и блокировкой | job перепроверяет под блокировкой и пропускает A; 0 списаний | unit `BillingRaceTest::testOptOutBetweenSelectAndLockSkipsCharge` |
+| К14 | Маскированный алиас | вебхук REGISTERED с `subscriberId = "tel:B%3CmaskedXYZ"`, затем `billing/run` | создаётся/активируется подписчик, списание идёт с этим алиасом, ничего не парсится | functional `NotificationCest::maskedAliasIsTreatedAsOpaque` |
+| К15 | Невалидный ввод | opt-in `"msisdn":"1000000001"`, `"tel:12ab"`, пустое | 422, к платформе не обращаемся | unit `MsisdnValidatorTest` + functional `SubscriptionCest::invalidMsisdnRejected` |
+| К16 | Рестарт | `charge_attempt` PENDING (процесс упал до ответа), рестарт, `billing/run` | дозавершение тем же id; итог в моке — не больше 1 списания | unit `BillingServiceTest::testRestartResumesPendingWithSameTrxId` |
+| К17 | Секреты | `docker compose logs` после К1–К12 | нет значения `PLATFORM_PASSWORD`, MSISDN замаскированы | manual + `scripts/check.sh` (литералы в коде) |
+| К18 | Классификация кодов | каждый код §E + сетевая ошибка/5xx | S1000→ok; E1326, E1318→retry-able; E1308→permanent; E1337→duplicate; прочее→unknown | unit `ChargeCodeClassifierTest` (data provider) |
