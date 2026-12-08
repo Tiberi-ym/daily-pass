@@ -85,18 +85,14 @@ class PlatformController extends Controller
         }
 
         $db = Yii::$app->db;
-        // The id is read inside the transaction: after COMMIT the driver reports 0.
-        $requestId = $db->transaction(function () use ($db, $body, $message, $destinations): string {
-            foreach ($destinations as $destination) {
-                $db->createCommand()->insert('sms_message', [
-                    'source_address' => Platform::str($body, 'sourceAddress') ?: null,
-                    'destination_address' => $destination,
-                    'message' => $message,
-                ])->execute();
-            }
-
-            return $db->getLastInsertID();
-        });
+        $sourceAddress = Platform::str($body, 'sourceAddress') ?: null;
+        // One statement, so all rows or none; MySQL reports the id of the first row.
+        $db->createCommand()->batchInsert(
+            'sms_message',
+            ['source_address', 'destination_address', 'message'],
+            array_map(static fn (string $destination): array => [$sourceAddress, $destination, $message], $destinations),
+        )->execute();
+        $requestId = $db->getLastInsertID();
         Yii::info('sms to ' . implode(',', array_map([Platform::class, 'mask'], $destinations)), __METHOD__);
 
         return [
