@@ -136,12 +136,9 @@ final class BillingService
             } catch (Throwable $e) {
                 // One subscriber must not stop the others. An attempt left PENDING is resolved
                 // as UNKNOWN by the next run and retried with the same id.
-                Yii::error(sprintf(
-                    'billing of subscriber #%d for %s failed: %s',
-                    $day['subscriber_id'],
-                    $day['billing_date'],
-                    $e->getMessage(),
-                ), __CLASS__);
+                // The exception itself, not its message: the log target strips SQL values from it.
+                Yii::error(sprintf('billing of subscriber #%d for %s failed', $day['subscriber_id'], $day['billing_date']), __CLASS__);
+                Yii::error($e, __CLASS__);
             }
         }
     }

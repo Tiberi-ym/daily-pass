@@ -36,7 +36,9 @@ Notifications are deduplicated on `(subscriberId, status, timeStamp)` and never 
 reactivates, since neither the platform's clock nor the non-secret `applicationId` proves the event
 is newer. STOP must be the exact word (any case and whitespace); STOP from an unknown subscriber
 creates an INACTIVE row. Subscriber ids in callbacks are opaque aliases; MSISDN format is checked
-only at opt-in. Credentials and the fee come from env; amounts are DECIMAL, never float.
+only at opt-in. Credentials and the fee come from env; amounts are DECIMAL, never float. Logs name
+subscribers by internal id, mask ids in platform calls and keep only the codes of database errors,
+whose text would carry SQL values.
 
 ## Known gaps
 
@@ -45,6 +47,10 @@ only at opt-in. Credentials and the fee come from env; amounts are DECIMAL, neve
   subscriber; only the log shows it.
 - A receipt is lost if the process dies between the committed charge and the SMS.
 - E1326 retries span seconds within a run, not the whole day.
+- A run is one sequential process that loads every candidate id into memory; at scale it would
+  page through ids and run one worker per shard of subscribers. Each subscriber keeps its own two
+  transactions on purpose: batching them would hold many locks at once and roll back intents
+  already sent.
 - `POST /admin/billing/run` is unauthenticated (demo only).
 - Tests use a fake platform client; the real mock is exercised by `scripts/smoke.sh`.
 
