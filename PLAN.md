@@ -45,6 +45,9 @@
 | В16 | E1337 после потерянного ответа: слать ли квитанцию без `referenceId`; сбрасывать ли grace (деньги по факту списаны)? | ✅ решено | День `CHARGED` с флагом сверки, `grace_days = 0`, статус `ACTIVE`. Квитанция уходит без `referenceId` с пометкой, что номер будет уточнён. |
 | В17 | Рестарт после STOP: осталась попытка `PENDING` (процесс упал во время HTTP), а до рестарта подписчик отписался. Дошёл ли запрос до платформы — неизвестно; повтор тем же id может списать у отписавшегося. | ✅ решено | К платформе не обращаемся. Попытка → `UNKNOWN` (на сверку), день → `SKIPPED`. `CANCELLED` — только когда точно известно, что запроса не было (STOP замечен во второй транзакции того же прогона). |
 
+| В18 | REGISTERED-вебхук для INACTIVE (в т.ч. после нашего STOP): возвращать ли в ACTIVE? `last_event_at` смешивает наши часы (opt-in/STOP) и часы платформы (`timeStamp`), а `applicationId` не секрет — запоздавший или поддельный REGISTERED возобновил бы списания после STOP (F4). | ✅ решено | REGISTERED создаёт и активирует только нового подписчика (строки ещё не было). INACTIVE и SUSPENDED вебхук не возвращает — только наш opt-in (`POST /subscriptions`). |
+| В19 | Ответ на некорректный вебхук: контракт описывает только S1000. | ✅ решено | Невалидное поле → HTTP 400 `E1300`, чужой `applicationId` → HTTP 401 `E1312` (коды мока); событие не сохраняется. Описать в DECISIONS.md. |
+
 ⏳ = принято по умолчанию, работаем так, пока не скажут иначе. ❓ = нужно решение до этапа 5.
 
 ---
@@ -89,20 +92,30 @@
   **Готово:** unit-тесты классификатора (К18) и валидаторов зелёные; тесты T3.5 существуют и красные по понятной причине.
 
 ### Этап 4 — F1, F2, F5
-- [ ] **T4.1** `POST /subscriptions` — opt-in, ACTIVE, welcome SMS; повторный — без вызова платформы и SMS.
-- [ ] **T4.2** `POST /platform/notification` — REGISTERED/UNREGISTERED, дедуп, устаревшие события игнор, ответ S1000.
-- [ ] **T4.3** `GET /subscriptions/{ref}` — статус, `grace_days`, списание за сегодня (`referenceId`) и история.
+- [x] **T4.1** `POST /subscriptions` — opt-in, ACTIVE, welcome SMS; повторный (ACTIVE/GRACE) — 409 без вызова платформы и SMS;
+  из INACTIVE/SUSPENDED — новый opt-in (В7); отказ платформы — 502.
+- [x] **T4.2** `POST /platform/notification` — REGISTERED/UNREGISTERED, дедуп, устаревшие события игнор, ответ S1000.
+  REGISTERED активирует только нового подписчика (В18); вебхуки не шлют SMS;
+  `last_event_at` — последняя смена статуса из любого источника (наш opt-in/STOP = now UTC), событие с
+  `timeStamp <= last_event_at` игнорируется. Невалидный payload → 400 `E1300`, чужой `applicationId` → 401 `E1312` (В19).
+- [x] **T4.3** `GET /subscriptions/{ref}` — статус, `grace_days`, списание за сегодня (`referenceId`) и история.
+  Ref в пути percent-encoded (`/`, `+`, `%` допустимы; Apache `AllowEncodedSlashes NoDecode`).
   **Готово:** контрольные примеры К1, К2, К5, К11 проходят вручную и в тестах.
+  ⚠ Шаг `billing/run` из К5 и К14 (дубль вебхука не даёт лишнего списания; списание по алиасу) требует биллинга —
+  проверяется на этапе 5 (см. T5.5). На этапе 4 проверено: дубль → одно событие, 0 вызовов Direct Debit; алиас хранится как есть.
+  Гонки opt-in и вебхука по новому ref — unit `SubscriptionRaceTest` (два соединения, закоммиченные данные).
 
 ### Этап 5 — F3 биллинг
 - [ ] **T5.1** `BillingService::runForDate(date)`: выборка ACTIVE/GRACE → на каждого две транзакции (В13): (1) lock → перепроверка → `billing_day IN_PROGRESS` + `charge_attempt PENDING` → commit; (2) lock → перепроверка (STOP → `CANCELLED`/`SKIPPED`) → Direct Debit → результат → commit.
 - [ ] **T5.2** Повторы E1326/E1318 с backoff, тот же id, bounded.
 - [ ] **T5.3** Grace-политика: GRACE / сброс / SUSPENDED.
 - [ ] **T5.4** E1308 → SUSPENDED без повторов; E1337 → CHARGED + флаг сверки; UNKNOWN → дозавершение тем же id.
+  Заметка из ревью этапа 4: `SubscriptionService::status()` берёт сегодняшнее списание только по попытке `SUCCESS` —
+  для дня, закрытого по E1337 (`DUPLICATE`, В16), `referenceId`/`chargedAt` будут пустыми; решить вместе с флагом сверки.
 - [ ] **T5.5** Receipt SMS с `referenceId`; console `yii billing/run [--date]`, `POST /admin/billing/run`;
   сервис `scheduler` в compose (цикл `billing/run`, `BILLING_SCHEDULER_ENABLED`, `BILLING_INTERVAL_SECONDS`).
   Снять `#[Group('pending-billing')]` с тестов и `--skip-group pending-billing` из `scripts/check.sh`.
-  **Готово:** К3, К4, К6, К7, К8, К9, К10 проходят.
+  **Готово:** К3, К4, К6, К7, К8, К9, К10 проходят; шаг `billing/run` из К5 и К14 (перенесён с этапа 4) проверен.
 
 ### Этап 6 — F4 opt-out
 - [ ] **T6.1** `POST /platform/mo`: `STOP` (нормализация регистра/пробелов) → `/subscription/send action:"0"` → INACTIVE → goodbye SMS; под той же блокировкой, что биллинг.
@@ -120,6 +133,9 @@
 ### Этап 8 — документация и сдача
 - [ ] **T8.1** README: запуск, переменные, `curl` для каждого сценария (opt-in, успех, E1326, дубль вебхука, STOP), SQL/эндпоинт для финансиста.
 - [ ] **T8.2** DECISIONS.md (~½ страницы): externalTrxId, E1337, блокировки, grace, out of scope, известные пробелы.
+  Включить: В18 (вебхук не возвращает INACTIVE), В19 (ответы 400/401 на некорректный вебхук); известный пробел из ревью
+  этапа 4 — таймаут `/subscription/send` при opt-in считается отказом (502), хотя исход неизвестен, и HTTP-вызов идёт под
+  `FOR UPDATE` строки подписчика (платформа, синхронно шлющая REGISTERED, ждала бы эту блокировку до таймаута).
 - [ ] **T8.3** Проверка секретов: `git grep -i password` — только env/примеры; логи без пароля и полных MSISDN.
 - [ ] **T8.4** Финальный прогон с нуля (свежий `git clone` в другую папку) + acceptance-чек-лист задания.
   **Готово:** все пункты acceptance checklist задания отмечены.

@@ -4,8 +4,17 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/env.php';
 
+use app\components\HttpPlatformClient;
 use app\components\StderrLogTarget;
 use yii\db\Connection;
+
+// Read here, not inside the component closure, so a missing variable fails at startup.
+$platformClient = [
+    env('PLATFORM_BASE_URL'),
+    env('PLATFORM_APP_ID'),
+    env('PLATFORM_PASSWORD'),
+    env('SMS_SOURCE_ADDRESS'),
+];
 
 return [
     'id' => 'daily-pass',
@@ -26,13 +35,12 @@ return [
                 ['class' => StderrLogTarget::class, 'levels' => ['info'], 'categories' => ['app\*']],
             ],
         ],
+        // A PlatformClient; tests replace it with Tests\Support\FakePlatformClient.
+        'platform' => fn () => new HttpPlatformClient(...$platformClient),
     ],
     'params' => [
-        'platform' => [
-            'baseUrl' => env('PLATFORM_BASE_URL'),
-            'applicationId' => env('PLATFORM_APP_ID'),
-            'password' => env('PLATFORM_PASSWORD'),
-        ],
+        // Notifications from the platform must carry our applicationId.
+        'platformApplicationId' => env('PLATFORM_APP_ID'),
         'billing' => [
             'dailyFee' => env('DAILY_FEE'),
             'currency' => env('CURRENCY'),
@@ -40,6 +48,5 @@ return [
             'graceDaysLimit' => (int) env('GRACE_DAYS_LIMIT'),
             'insufficientBalanceMaxAttempts' => (int) env('E1326_MAX_ATTEMPTS'),
         ],
-        'smsSourceAddress' => env('SMS_SOURCE_ADDRESS'),
     ],
 ];

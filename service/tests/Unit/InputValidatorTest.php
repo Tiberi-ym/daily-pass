@@ -7,6 +7,7 @@ namespace Tests\Unit;
 use app\components\InputValidator;
 use Codeception\Attribute\DataProvider;
 use Codeception\Test\Unit;
+use DateTimeZone;
 
 /** К15 (unit part) and the other boundary checks. */
 final class InputValidatorTest extends Unit
@@ -51,6 +52,31 @@ final class InputValidatorTest extends Unit
             'space' => ['tel:1 2', false],
             'trailing newline' => ["tel:1000000001\n", false],
             'non-ASCII' => ['tel:абв', false],
+        ];
+    }
+
+    #[DataProvider('timestamps')]
+    public function testTimestamp(string $value, ?string $utc): void
+    {
+        $parsed = InputValidator::parseTimestamp($value);
+        $this->assertSame($utc, $parsed?->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s.v'));
+    }
+
+    public static function timestamps(): array
+    {
+        return [
+            'contract example' => ['2013-08-01T08:43:34.344+05:30', '2013-08-01 03:13:34.344'],
+            'Z, no fraction' => ['2026-12-08T10:00:00Z', '2026-12-08 10:00:00.000'],
+            'negative offset' => ['2026-12-08T23:30:00.5-02:00', '2026-12-09 01:30:00.500'],
+            'leap day' => ['2028-02-29T00:00:00Z', '2028-02-29 00:00:00.000'],
+            'no offset' => ['2026-12-08T10:00:00', null],
+            'space separator' => ['2026-12-08 10:00:00Z', null],
+            'impossible date' => ['2026-02-30T10:00:00Z', null],
+            'hour 24' => ['2026-12-08T24:00:00Z', null],
+            'offset too large' => ['2026-12-08T10:00:00+15:00', null],
+            'unix time' => ['1765188000', null],
+            'trailing newline' => ["2026-12-08T10:00:00Z\n", null],
+            'empty' => ['', null],
         ];
     }
 

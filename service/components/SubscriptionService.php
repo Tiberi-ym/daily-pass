@@ -1,0 +1,208 @@
+<?php
+
+declare(strict_types=1);
+
+namespace app\components;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use Yii;
+use yii\db\IntegrityException;
+use yii\db\Query;
+
+/**
+ * Opt-in (F1), subscription notifications (F2) and the subscriber's state (F5).
+ * Every status change happens under SELECT ... FOR UPDATE of the subscriber row — the lock
+ * billing and opt-out take too.
+ */
+final class SubscriptionService
+{
+    /** Statuses that are subscribed: a new opt-in is refused, a REGISTERED event changes nothing. */
+    private const SUBSCRIBED = ['ACTIVE', 'GRACE'];
+    /** last_event_at is stored in UTC with milliseconds, so it compares as a string. */
+    private const EVENT_TIME_FORMAT = 'Y-m-d H:i:s.v';
+
+    private readonly SmsService $sms;
+
+    public function __construct(private readonly PlatformClient $platform)
+    {
+        $this->sms = new SmsService($platform);
+    }
+
+    public function optIn(string $msisdn): OptInResult
+    {
+        $db = Yii::$app->db;
+        [$id] = $this->ensureSubscriber($msisdn);
+        $result = $db->transaction(function () use ($db, $id, $msisdn): OptInResult {
+            if (in_array($this->lock($id)['status'], self::SUBSCRIBED, true)) {
+                return OptInResult::AlreadyActive;
+            }
+
+            $code = $this->platform->subscription($msisdn, true)->statusCode();
+            if ($code !== 'S1000') {
+                Yii::warning("opt-in of subscriber #$id rejected: " . ($code ?? 'no response'), __CLASS__);
+
+                return OptInResult::PlatformRejected;
+            }
+
+            $db->createCommand()->update('subscriber', [
+                'status' => 'ACTIVE',
+                'grace_days' => 0,
+                // A notification sent before this moment must not undo the opt-in.
+                'last_event_at' => (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format(self::EVENT_TIME_FORMAT),
+            ], ['id' => $id])->execute();
+
+            return OptInResult::Activated;
+        });
+
+        if ($result === OptInResult::Activated) {
+            Yii::info("subscriber #$id opted in", __METHOD__);
+            $billing = Yii::$app->params['billing'];
+            $this->sms->send($id, $msisdn, 'WELCOME', sprintf(
+                'Welcome to Daily Pass! You will be charged %s %s per day. Text STOP to unsubscribe.',
+                $billing['dailyFee'],
+                $billing['currency'],
+            ));
+        }
+
+        return $result;
+    }
+
+    /**
+     * §B. The same (subscriber, status, timeStamp) is processed once; an event not newer than the
+     * subscriber's last status change is stale and ignored. REGISTERED activates only a subscriber
+     * it creates; UNREGISTERED deactivates. Never charges and never sends SMS.
+     */
+    public function handleNotification(
+        string $subscriberRef,
+        string $status,
+        DateTimeImmutable $eventAt,
+        string $rawTimestamp,
+        array $payload,
+    ): void {
+        $db = Yii::$app->db;
+        $db->transaction(function () use ($db, $subscriberRef, $status, $eventAt, $rawTimestamp, $payload): void {
+            try {
+                $db->createCommand()->insert('notification_event', [
+                    'subscriber_ref' => $subscriberRef,
+                    'status' => $status,
+                    'event_timestamp' => $rawTimestamp,
+                    'payload' => $payload,
+                ])->execute();
+            } catch (IntegrityException) {
+                Yii::info("duplicate $status notification ignored", __CLASS__);
+
+                return;
+            }
+            // PENDING and CHARGE are only recorded: a notification never starts a charge.
+            if (!in_array($status, ['REGISTERED', 'UNREGISTERED'], true)) {
+                return;
+            }
+
+            [$id, $created] = $this->ensureSubscriber($subscriberRef);
+            $subscriber = $this->lock($id);
+            $at = $eventAt->setTimezone(new DateTimeZone('UTC'))->format(self::EVENT_TIME_FORMAT);
+            if ($subscriber['last_event_at'] !== null && $at <= $subscriber['last_event_at']) {
+                Yii::info("stale $status notification for subscriber #$id ignored", __CLASS__);
+
+                return;
+            }
+
+            $columns = ['last_event_at' => $at];
+            if ($status === 'UNREGISTERED') {
+                $columns['status'] = 'INACTIVE';
+            } elseif ($created) {
+                // Only a subscriber we have never seen (В18). An INACTIVE or SUSPENDED one comes back
+                // through our own opt-in only: the platform's clock and the non-secret applicationId
+                // cannot prove that a REGISTERED is newer than a STOP, or genuine.
+                $columns['status'] = 'ACTIVE';
+            }
+            $db->createCommand()->update('subscriber', $columns, ['id' => $id])->execute();
+            Yii::info(sprintf(
+                '%s notification: subscriber #%d %s -> %s',
+                $status,
+                $id,
+                $subscriber['status'],
+                $columns['status'] ?? $subscriber['status'],
+            ), __CLASS__);
+        });
+    }
+
+    /** F5: the subscriber, today's charge (billing day in BILLING_TZ) and every charge attempt. */
+    public function status(string $subscriberRef): ?array
+    {
+        $subscriber = (new Query())->from('subscriber')->where(['subscriber_ref' => $subscriberRef])->one();
+        if ($subscriber === false) {
+            return null;
+        }
+
+        $today = (new DateTimeImmutable('now', new DateTimeZone(Yii::$app->params['billing']['timezone'])))
+            ->format('Y-m-d');
+        $day = (new Query())
+            ->select(['d.outcome', 'd.external_trx_id', 'a.reference_id', 'charged_at' => 'a.created_at'])
+            ->from(['d' => 'billing_day'])
+            ->leftJoin(['a' => 'charge_attempt'], "a.external_trx_id = d.external_trx_id AND a.status = 'SUCCESS'")
+            ->where(['d.subscriber_id' => $subscriber['id'], 'd.billing_date' => $today])
+            ->one();
+        $attempts = (new Query())
+            ->from('charge_attempt')
+            ->where(['subscriber_id' => $subscriber['id']])
+            ->orderBy(['id' => SORT_DESC])
+            ->all();
+
+        return [
+            'subscriberRef' => $subscriber['subscriber_ref'],
+            'status' => $subscriber['status'],
+            'graceDays' => (int) $subscriber['grace_days'],
+            'today' => [
+                'billingDate' => $today,
+                'charged' => $day !== false && $day['outcome'] === 'CHARGED',
+                'outcome' => $day['outcome'] ?? null,
+                'externalTrxId' => $day['external_trx_id'] ?? null,
+                'referenceId' => $day['reference_id'] ?? null,
+                'chargedAt' => $day['charged_at'] ?? null,
+            ],
+            'charges' => array_map(static fn (array $a): array => [
+                'billingDate' => $a['billing_date'],
+                'externalTrxId' => $a['external_trx_id'],
+                'attemptNo' => (int) $a['attempt_no'],
+                'amount' => $a['amount'],
+                'currency' => $a['currency'],
+                'status' => $a['status'],
+                'statusCode' => $a['status_code'],
+                'referenceId' => $a['reference_id'],
+                'createdAt' => $a['created_at'],
+            ], $attempts),
+        ];
+    }
+
+    /**
+     * Returns the subscriber's id, creating an INACTIVE row if there is none. The row exists
+     * before it is locked, so concurrent first requests serialize on it instead of on gap locks.
+     *
+     * The id comes from LAST_INSERT_ID(id), not from a SELECT: inside a transaction a plain SELECT
+     * reads the transaction's snapshot, which may predate a row another request has just committed.
+     *
+     * @return array{int, bool} the id, and whether this call created the row (1 affected row;
+     *         an existing row is left unchanged, which MySQL reports as 0)
+     */
+    private function ensureSubscriber(string $subscriberRef): array
+    {
+        $db = Yii::$app->db;
+        $affected = $db->createCommand(
+            "INSERT INTO subscriber (subscriber_ref, status) VALUES (:ref, 'INACTIVE')
+                ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)",
+            [':ref' => $subscriberRef],
+        )->execute();
+
+        return [(int) $db->getLastInsertID(), $affected === 1];
+    }
+
+    /** @return array{status: string, last_event_at: string|null} */
+    private function lock(int $id): array
+    {
+        return Yii::$app->db
+            ->createCommand('SELECT status, last_event_at FROM subscriber WHERE id = :id FOR UPDATE', [':id' => $id])
+            ->queryOne();
+    }
+}

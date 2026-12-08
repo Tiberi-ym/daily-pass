@@ -25,6 +25,11 @@ return ArrayHelper::merge(require __DIR__ . '/common.php', [
             'cache' => false,
             'rules' => [
                 'GET health' => 'health/index',
+                'POST subscriptions' => 'subscription/create',
+                // A subscriber ref is opaque and may contain any visible character, "/" included; the
+                // client percent-encodes it (Yii decodes the path, a raw "+" would become a space).
+                'GET subscriptions/<subscriberRef:.+>' => 'subscription/view',
+                'POST platform/notification' => 'platform/notification',
             ],
         ],
     ],

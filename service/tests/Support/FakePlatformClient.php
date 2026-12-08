@@ -20,6 +20,10 @@ final class FakePlatformClient implements PlatformClient
     public const CHARGED_THEN_TIMEOUT = 'CHARGED_THEN_TIMEOUT';
 
     public string $defaultDebitCode = 'S1000';
+    /** Answer to every /subscription/send call. */
+    public string $subscriptionCode = 'S1000';
+    /** @var (Closure(): void)|null runs at the start of every /subscription/send call */
+    public ?Closure $onSubscription = null;
     /** @var (Closure(string $externalTrxId): void)|null runs at the start of every Direct Debit call */
     public ?Closure $onDebit = null;
     /** @var list<array{externalTrxId: string, subscriberRef: string, amount: string, currency: string}> */
@@ -58,6 +62,12 @@ final class FakePlatformClient implements PlatformClient
     public function subscription(string $subscriberRef, bool $optIn): PlatformResponse
     {
         $this->subscriptionCalls[] = ['subscriberRef' => $subscriberRef, 'optIn' => $optIn];
+        if ($this->onSubscription !== null) {
+            ($this->onSubscription)();
+        }
+        if ($this->subscriptionCode !== 'S1000') {
+            return new PlatformResponse(200, ['statusCode' => $this->subscriptionCode, 'statusDetail' => 'fake']);
+        }
 
         return new PlatformResponse(200, [
             'statusCode' => 'S1000',

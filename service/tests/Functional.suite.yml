@@ -2,6 +2,7 @@
 actor: FunctionalTester
 modules:
     enabled:
+        - Asserts
         - Yii2:
               configFile: config/web.php
         - REST:
