@@ -15,7 +15,10 @@ use yii\web\UnprocessableEntityHttpException;
 /** Our own API: opt-in (F1) and the subscriber's state (F5). */
 class SubscriptionController extends Controller
 {
-    /** 201 subscribed, 409 already subscribed, 502 the platform did not confirm; the body is the state. */
+    /**
+     * 201 subscribed, 409 already subscribed or today's payment failed (with a reason), 502 the
+     * platform did not confirm; the body is the state.
+     */
     public function actionCreate(): array
     {
         $msisdn = Yii::$app->request->bodyParams['msisdn'] ?? null;
@@ -25,13 +28,16 @@ class SubscriptionController extends Controller
         }
 
         $service = new SubscriptionService(Yii::$app->get('platform'));
-        Yii::$app->response->statusCode = match ($service->optIn($msisdn)) {
-            OptInResult::Activated => 201,
-            OptInResult::AlreadyActive => 409,
-            OptInResult::PlatformRejected => 502,
+        [$code, $reason] = match ($service->optIn($msisdn)) {
+            OptInResult::Activated => [201, null],
+            OptInResult::AlreadyActive => [409, 'Already subscribed'],
+            OptInResult::PaymentFailedToday => [409, "Today's billing day cannot be reopened, please try again tomorrow"],
+            OptInResult::PlatformRejected => [502, null],
         };
+        Yii::$app->response->statusCode = $code;
+        $state = $service->status($msisdn);
 
-        return $service->status($msisdn);
+        return $reason === null ? $state : ['reason' => $reason] + $state;
     }
 
     public function actionView(string $subscriberRef): array

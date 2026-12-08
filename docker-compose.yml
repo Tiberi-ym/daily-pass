@@ -71,7 +71,7 @@ services:
     environment:
       <<: *service-env
       BILLING_SCHEDULER_ENABLED: ${BILLING_SCHEDULER_ENABLED:-1}
-      BILLING_INTERVAL_SECONDS: ${BILLING_INTERVAL_SECONDS:-3600}
+      BILLING_INTERVAL_SECONDS: ${BILLING_INTERVAL_SECONDS:-60}
     depends_on:
       # The service applies the migrations before it reports healthy.
       service:

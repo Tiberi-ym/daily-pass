@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Functional;
 
+use app\components\BillingService;
 use Codeception\Attribute\DataProvider;
 use Codeception\Example;
 use DateTimeImmutable;
@@ -65,7 +66,10 @@ class SubscriptionCest
         $I->assertSame([], $this->platform->sms);
     }
 
-    /** В7: a new opt-in brings back an unsubscribed or suspended subscriber with a clean grace counter. */
+    /**
+     * В7: a new opt-in brings back an unsubscribed or suspended subscriber. Only a successful
+     * charge resets the grace counter, so a new opt-in cannot hand out fresh grace days.
+     */
     #[DataProvider('unsubscribedStatuses')]
     public function optInReactivates(FunctionalTester $I, Example $example): void
     {
@@ -74,7 +78,7 @@ class SubscriptionCest
         $I->sendPost('/subscriptions', ['msisdn' => self::MSISDN]);
 
         $I->seeResponseCodeIs(201);
-        $I->seeResponseContainsJson(['status' => 'ACTIVE', 'graceDays' => 0]);
+        $I->seeResponseContainsJson(['status' => 'ACTIVE', 'graceDays' => 3]);
         $I->assertCount(1, $this->platform->subscriptionCalls);
         $I->assertCount(1, $this->platform->sms);
     }
@@ -82,6 +86,64 @@ class SubscriptionCest
     protected function unsubscribedStatuses(): array
     {
         return [['INACTIVE'], ['SUSPENDED']];
+    }
+
+    /** К24 (В28): today was closed by E1308 and cannot be reopened, so the opt-in is refused. */
+    public function optInRefusedWhenTodayUnpaid(FunctionalTester $I): void
+    {
+        $today = BillingService::today();
+        $trx = 'DP-X-' . str_replace('-', '', $today);
+        $id = $I->haveRow('subscriber', ['subscriber_ref' => self::MSISDN, 'status' => 'SUSPENDED', 'grace_days' => 0]);
+        $I->haveRow('billing_day', [
+            'subscriber_id' => $id,
+            'billing_date' => $today,
+            'external_trx_id' => $trx,
+            'outcome' => 'NOT_CHARGED',
+        ]);
+        $I->haveRow('charge_attempt', [
+            'subscriber_id' => $id,
+            'billing_date' => $today,
+            'external_trx_id' => $trx,
+            'attempt_no' => 1,
+            'amount' => '5.00',
+            'currency' => 'XTS',
+            'status' => 'FAILED_PERMANENT',
+            'status_code' => 'E1308',
+        ]);
+
+        $I->sendPost('/subscriptions', ['msisdn' => self::MSISDN]);
+
+        $I->seeResponseCodeIs(409);
+        $I->seeResponseContainsJson(['status' => 'SUSPENDED']);
+        $I->seeResponseJsonMatchesJsonPath('$.reason');
+        $I->assertSame([], $this->platform->subscriptionCalls);
+        $I->assertSame([], $this->platform->sms);
+        $I->assertSame('NOT_CHARGED', $I->grabRows('billing_day', ['subscriber_id' => $id])[0]['outcome']);
+    }
+
+    /** К23 (В27, В28): today was reopened once and closed unpaid again, so the opt-in is refused. */
+    public function optInRefusedWhenTodayAlreadyReopened(FunctionalTester $I): void
+    {
+        $today = BillingService::today();
+        $trx = 'DP-X-' . str_replace('-', '', $today);
+        $id = $I->haveRow('subscriber', ['subscriber_ref' => self::MSISDN, 'status' => 'INACTIVE', 'grace_days' => 1]);
+        $I->haveRow('billing_day', [
+            'subscriber_id' => $id,
+            'billing_date' => $today,
+            'external_trx_id' => $trx,
+            'outcome' => 'SKIPPED',
+            'reopened_from' => 'NOT_CHARGED',
+            'reopened_after_attempt_no' => 3,
+        ]);
+
+        $I->sendPost('/subscriptions', ['msisdn' => self::MSISDN]);
+
+        $I->seeResponseCodeIs(409);
+        $I->seeResponseContainsJson(['status' => 'INACTIVE', 'graceDays' => 1]);
+        $I->seeResponseJsonMatchesJsonPath('$.reason');
+        $I->assertSame([], $this->platform->subscriptionCalls);
+        $I->assertSame([], $this->platform->sms);
+        $I->assertSame('SKIPPED', $I->grabRows('billing_day', ['subscriber_id' => $id])[0]['outcome']);
     }
 
     public function optInRejectedByPlatform(FunctionalTester $I): void

@@ -29,13 +29,30 @@ final class SubscriptionService
         $this->sms = new SmsService($platform);
     }
 
+    /**
+     * F1. Keeps grace_days: only a successful charge resets them (В7). If today was closed unpaid,
+     * its single billing_day row is reopened once with the same externalTrxId and the next billing
+     * run charges it; a day that cannot be reopened refuses the opt-in (В26–В28). Never charges.
+     */
     public function optIn(string $msisdn): OptInResult
     {
         $db = Yii::$app->db;
         [$id] = $this->ensureSubscriber($msisdn);
         $result = $db->transaction(function () use ($db, $id, $msisdn): OptInResult {
+            // The lock billing takes: a run sees either the old day or the reopened one.
             if (in_array($this->lock($id)['status'], self::SUBSCRIBED, true)) {
                 return OptInResult::AlreadyActive;
+            }
+
+            $day = (new Query())
+                ->from('billing_day')
+                ->where(['subscriber_id' => $id, 'billing_date' => BillingService::today()])
+                ->one();
+            $reopen = $day !== false && in_array($day['outcome'], ['NOT_CHARGED', 'SKIPPED'], true);
+            if ($reopen && ($day['reopened_from'] !== null || self::failedPermanently($day['external_trx_id']))) {
+                Yii::info("opt-in of subscriber #$id refused: today's payment failed", __CLASS__);
+
+                return OptInResult::PaymentFailedToday;
             }
 
             $code = $this->platform->subscription($msisdn, true)->statusCode();
@@ -47,10 +64,22 @@ final class SubscriptionService
 
             $db->createCommand()->update('subscriber', [
                 'status' => 'ACTIVE',
-                'grace_days' => 0,
                 // A notification sent before this moment must not undo the opt-in.
                 'last_event_at' => self::now(),
             ], ['id' => $id])->execute();
+
+            if ($reopen) {
+                // The same row and id: an earlier call that may have charged is answered E1337 (В26).
+                $db->createCommand()->update('billing_day', [
+                    'outcome' => 'IN_PROGRESS',
+                    'reopened_from' => $day['outcome'],
+                    'reopened_after_attempt_no' => (int) (new Query())
+                        ->from('charge_attempt')
+                        ->where(['external_trx_id' => $day['external_trx_id']])
+                        ->max('attempt_no'),
+                ], ['id' => $day['id']])->execute();
+                Yii::info("{$day['external_trx_id']} reopened ({$day['outcome']} -> IN_PROGRESS)", __CLASS__);
+            }
 
             return OptInResult::Activated;
         });
@@ -259,6 +288,15 @@ final class SubscriptionService
     {
         return in_array('DUPLICATE', $statuses, true)
             || (in_array('UNKNOWN', $statuses, true) && !in_array('SUCCESS', $statuses, true) && $outcome !== 'IN_PROGRESS');
+    }
+
+    /** E1308 closed the day: a permanent refusal is never retried, not even after a new opt-in. */
+    private static function failedPermanently(string $trxId): bool
+    {
+        return (new Query())
+            ->from('charge_attempt')
+            ->where(['external_trx_id' => $trxId, 'status' => 'FAILED_PERMANENT'])
+            ->exists();
     }
 
     /**

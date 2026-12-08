@@ -21,6 +21,14 @@
 SUSPENDED; any success → ACTIVE. Missed days are not collected later. `E1318`: backoff, own
 counter, no effect on grace. `E1308`: no retry, SUSPENDED.
 
+**Re-subscribing does not buy free days.** A new opt-in keeps `grace_days` (only a success resets
+them). If today was closed unpaid (`E1326` or STOP), the opt-in reopens the same `billing_day` row
+with the same id, once per day, with a fresh `E1326` limit; a day counts towards grace once. A new
+row or id for the day could charge twice after a lost answer. `E1308`, or a second reopening →
+409 with a reason, nothing changes. Opt-in never charges: the scheduler runs every 60 s. A
+deliberate trade-off: a day left open (unknown outcome, `E1318`) is retried every minute, up to
+~1440 calls a day, always with the same id, so the platform's `E1337` keeps it to one charge.
+
 ## Callbacks
 
 Notifications are deduplicated on `(subscriberId, status, timeStamp)` and never charge.

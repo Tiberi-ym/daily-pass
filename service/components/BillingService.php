@@ -147,8 +147,8 @@ final class BillingService
     }
 
     /**
-     * Retries with backoff and the same externalTrxId: E1326 until the day's limit (counted over
-     * every run, В21), E1318 up to its own limit within this run.
+     * Retries with backoff and the same externalTrxId: E1326 until the limit of this opening of the
+     * day (counted over every run, В21, В27), E1318 up to its own limit within this run.
      */
     private function chargeDay(int $subscriberId, string $billingDate): void
     {
@@ -310,15 +310,22 @@ final class BillingService
                     $this->updateSubscriber($subscriberId, 'SUSPENDED', (int) $subscriber['grace_days']);
                     break;
                 case ChargeClass::InsufficientBalance:
-                    // The limit is per billing day, whichever runs made the attempts (В21).
+                    // The limit is per opening of the day, whichever runs made the attempts (В21, В27).
+                    $day = (new Query())
+                        ->select(['reopened_from', 'reopened_after_attempt_no'])
+                        ->from('billing_day')
+                        ->where(['external_trx_id' => $trxId])
+                        ->one();
                     $balanceFailures = (int) (new Query())
                         ->from('charge_attempt')
                         ->where(['external_trx_id' => $trxId, 'status_code' => 'E1326'])
+                        ->andWhere(['>', 'attempt_no', (int) $day['reopened_after_attempt_no']])
                         ->count();
                     $dayOpen = $balanceFailures < Yii::$app->params['billing']['insufficientBalanceMaxAttempts'];
                     if (!$dayOpen) {
-                        // Every balance attempt of the day failed: grace, and after GRACE_DAYS_LIMIT days suspension.
-                        $graceDays = (int) $subscriber['grace_days'] + 1;
+                        // Every balance attempt failed: grace, and after GRACE_DAYS_LIMIT days suspension.
+                        // A day reopened after NOT_CHARGED was counted already: once per billing day (В29).
+                        $graceDays = (int) $subscriber['grace_days'] + ($day['reopened_from'] === 'NOT_CHARGED' ? 0 : 1);
                         $limit = Yii::$app->params['billing']['graceDaysLimit'];
                         $this->closeDay($trxId, 'NOT_CHARGED');
                         $this->updateSubscriber($subscriberId, $graceDays >= $limit ? 'SUSPENDED' : 'GRACE', $graceDays);

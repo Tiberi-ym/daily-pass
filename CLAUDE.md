@@ -56,7 +56,8 @@ README.md  DECISIONS.md  PLAN.md  ASSIGNMENT_SHORT.md
   `php yii migrate --interactive=0` только перед запуском Apache; другие команды
   (`bin/test.sh`, `php yii ...`) выполняются как есть.
 - Сервис `scheduler` — тот же образ service, `bin/scheduler.sh` гоняет `php yii billing/run` в цикле
-  (`BILLING_INTERVAL_SECONDS`, по умолчанию 3600; `BILLING_SCHEDULER_ENABLED=0` — выключить).
+  (`BILLING_INTERVAL_SECONDS`, по умолчанию 60 — первое списание вскоре после подписки, В30;
+  `BILLING_SCHEDULER_ENABLED=0` — выключить).
   Стартует после healthy service, то есть после миграций.
 - Порты наружу: service `8080`, mock `8081` (`SERVICE_PORT`, `PLATFORM_MOCK_PORT`). MySQL наружу
   **не публикуется** — на машине стоит OpenServer со своим MySQL на 3306.
@@ -133,6 +134,9 @@ BILLING_SCHEDULER_ENABLED=0 docker compose up -d --wait             # без а�
 2. **Строка `billing_day` создаётся до HTTP-вызова** и коммитится вместе с попыткой `PENDING`
    отдельной транзакцией (В13): намерение списать видно в журнале, даже если процесс упадёт во
    время HTTP. Строка уже есть: `IN_PROGRESS` → дозавершить тем же id; закрытый день → пропуск.
+   Исключение (В26–В28): повторная подписка может один раз переоткрыть **сегодняшний** день
+   `NOT_CHARGED` (E1326) или `SKIPPED` → `IN_PROGRESS` с **тем же** id; `CHARGED` и E1308 не
+   переоткрываются никогда. Строк на день всегда одна, новый id на тот же день — запрещён.
 3. **Гонка opt-out vs charge**: в транзакции, которая вызывает Direct Debit, `SELECT ... FOR UPDATE`
    строки subscriber, перепроверка `status IN (ACTIVE, GRACE)` под блокировкой (STOP успел →
    попытка `CANCELLED`, день `SKIPPED`, без вызова; если это `PENDING` от упавшего прогона,
@@ -167,8 +171,10 @@ BILLING_SCHEDULER_ENABLED=0 docker compose up -d --wait             # без а�
 - В течение billing-дня до 3 попыток (`E1326_MAX_ATTEMPTS`) с экспоненциальным backoff,
   все с тем же `externalTrxId`.
 - Все попытки дня неуспешны → подписчик `GRACE` (доступ сохраняется), `grace_days++`.
-- Успешное списание в любой день → `ACTIVE`, `grace_days = 0`.
+- Успешное списание в любой день → `ACTIVE`, `grace_days = 0`. Повторная подписка `grace_days` **не**
+  сбрасывает (В7); за один billing-день `grace_days` растёт не больше одного раза (В29).
 - `grace_days` достиг `GRACE_DAYS_LIMIT` (=3, env) → `SUSPENDED`, дальше не списываем.
+- Лимит попыток E1326 — на каждое открытие дня; переоткрытие повторной подпиской — одно в день (В27).
 - Долг за пропущенные дни **не взыскиваем** (каждый день — независимое списание).
 
 ## Внешние эндпоинты service (черновик)

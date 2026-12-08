@@ -11,4 +11,6 @@ enum OptInResult
     case AlreadyActive;
     /** The platform did not confirm the opt-in (error code or no answer); the status is unchanged. */
     case PlatformRejected;
+    /** Today was closed unpaid and cannot be reopened (E1308, or reopened once already); nothing changed. */
+    case PaymentFailedToday;
 }

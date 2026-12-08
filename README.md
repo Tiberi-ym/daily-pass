@@ -19,7 +19,7 @@ curl -s localhost:8081/health
 ```
 
 The service applies its migrations on start. The `scheduler` container runs the daily job
-(`php yii billing/run`) at start and then every `BILLING_INTERVAL_SECONDS` (3600). For the
+(`php yii billing/run`) at start and then every `BILLING_INTERVAL_SECONDS` (60: a new subscriber is charged within a minute). For the
 scenarios below turn it off, so that only your own calls start billing runs:
 
 ```bash
@@ -36,10 +36,10 @@ Overrides go in the environment or a `.env` file; all variables are listed in
 |---|---|---|
 | `DAILY_FEE`, `CURRENCY` | `5.00`, `XTS` | the daily charge; the fee must have exactly 2 decimals |
 | `BILLING_TZ` | `UTC` | time zone of the billing day |
-| `E1326_MAX_ATTEMPTS` | `3` | insufficient-balance attempts per billing day |
+| `E1326_MAX_ATTEMPTS` | `3` | insufficient-balance attempts per opening of a billing day (a re-opt-in may reopen it once) |
 | `E1318_MAX_ATTEMPTS` | `3` | throttled attempts per run |
 | `GRACE_DAYS_LIMIT` | `3` | unpaid days in a row before suspension |
-| `BILLING_SCHEDULER_ENABLED`, `BILLING_INTERVAL_SECONDS` | `1`, `3600` | the scheduler container |
+| `BILLING_SCHEDULER_ENABLED`, `BILLING_INTERVAL_SECONDS` | `1`, `60` | the scheduler container |
 | `PLATFORM_APP_ID`, `PLATFORM_PASSWORD` | demo values | credentials the service sends and the mock checks |
 | `MOCK_DEBIT_DEFAULT_CODE` | `S1000` | Direct Debit outcome of the mock without overrides |
 | `SERVICE_PORT`, `PLATFORM_MOCK_PORT` | `8080`, `8081` | host ports |
@@ -48,7 +48,7 @@ Overrides go in the environment or a `.env` file; all variables are listed in
 
 | Endpoint | |
 |---|---|
-| `POST /subscriptions` `{"msisdn":"tel:1000000001"}` | opt-in (F1). 201 subscribed, 409 already ACTIVE/GRACE (nothing sent), 422 invalid MSISDN (`tel:` + 8–15 digits), 502 the platform did not confirm. The body is the subscriber's state. |
+| `POST /subscriptions` `{"msisdn":"tel:1000000001"}` | opt-in (F1). 201 subscribed (`graceDays` kept; today's unpaid day reopened, scenario 8), 409 with a `reason`: already ACTIVE/GRACE, or today's payment failed and cannot be retried (nothing sent), 422 invalid MSISDN (`tel:` + 8–15 digits), 502 the platform did not confirm. The body is the subscriber's state. |
 | `GET /subscriptions/{subscriberRef}` | state (F5): status, grace days, today's charge, every charge attempt. The ref is percent-encoded in the path. 404 unknown. |
 | `POST /platform/notification` | §B webhook (F2), answers `S1000`; 400 `E1300` invalid field, 401 `E1312` foreign `applicationId`. |
 | `POST /platform/mo` | §C inbound SMS (F4): `STOP` opts out, other text is acknowledged and ignored. Same error answers. |
@@ -188,6 +188,32 @@ curl -s "$M/admin/charges?externalTrxId=$TRX"                  # E9999, S1000, E
 
 The receipt says the reference number will follow; the day is flagged for reconciliation.
 
+### 8. Re-subscribing on an unpaid day
+
+A STOP and a new opt-in must not buy a free day. The subscriber from scenario 3 (GRACE, today
+`NOT_CHARGED`) opts out and in again: the opt-in keeps `graceDays` and reopens today's single
+`billing_day` row with the same id; the next run charges it (with the scheduler on, within
+`BILLING_INTERVAL_SECONDS`).
+
+```bash
+curl -s -X POST $M/admin/mo -H "$J" -d '{"sourceAddress":"tel:1000000002","message":"STOP"}'
+curl -s -X POST $S/subscriptions -H "$J" -d '{"msisdn":"tel:1000000002"}'
+# 201 "status":"ACTIVE","graceDays":1,"today":{"outcome":"IN_PROGRESS","externalTrxId":"DP-3-20261208",...}
+curl -s -X POST $S/admin/billing/run -H "$J" -d '{}'
+curl -s $S/subscriptions/tel:1000000002
+# "status":"ACTIVE","graceDays":0,"today":{"charged":true,"externalTrxId":"DP-3-20261208",...} — attempt 4, SUCCESS
+```
+
+A day is reopened once, and never after `E1308`. The subscriber from scenario 4 is refused, and
+nothing is sent to the platform or the subscriber:
+
+```bash
+curl -s -w ' %{http_code}\n' -X POST $S/subscriptions -H "$J" -d '{"msisdn":"tel:1000000004"}'
+# {"reason":"Today's billing day cannot be reopened, please try again tomorrow","status":"SUSPENDED",...} 409
+```
+
+A day already `CHARGED` stays charged: a STOP and a new opt-in that day give a plain 201.
+
 ### Was X charged today, and what is the reference?
 
 `GET /subscriptions/{ref}` answers it in `today`. The same from the database:
@@ -224,6 +250,7 @@ Tests run against a real MySQL with a programmable fake platform client. The mon
 - duplicate webhook: `NotificationCest::duplicateRegisteredDoesNotChargeTwice`, `redeliveredUnregisteredDoesNotUndoOptIn`;
 - retry classification: `ChargeCodeClassifierTest` (every §E code, transport errors, HTTP errors),
   `BillingServiceTest` (E1326/E1318 retried with the same id, E1308 not retried, E1337, unknown), `GracePolicyTest`;
+- re-subscribing on an unpaid day: `ResubscribeTest` (one reopening with the same id, grace kept, 409 refusal);
 - opt-out vs charge race: `BillingRaceTest` — a STOP committed between selecting candidates and
   locking, or between recording the intent and charging, and the row lock held during Direct Debit;
 - `scripts/smoke.sh`: two runs give one `S1000` at the real mock; E1326 retries reuse one id.
