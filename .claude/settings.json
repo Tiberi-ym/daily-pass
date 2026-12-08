@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/claude-stop-hook.sh\"",
+            "timeout": 60,
+            "statusMessage": "Repository hygiene checks"
+          }
+        ]
+      }
+    ]
+  }
+}

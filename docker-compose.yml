@@ -1,0 +1,79 @@
+name: daily-pass
+
+# Every value has a demo default so `docker compose up` needs no .env file (see .env.example).
+
+x-platform-credentials: &platform-credentials
+  PLATFORM_APP_ID: ${PLATFORM_APP_ID:-APP_000123}
+  PLATFORM_PASSWORD: ${PLATFORM_PASSWORD:-demo-password-change-me}
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root-demo}
+      MYSQL_DATABASE: daily_pass
+      MYSQL_USER: ${DB_USER:-daily_pass}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-daily-pass-demo}
+      # Read by docker/mysql/init/01-databases.sh
+      DB_TEST_NAME: daily_pass_test
+      MOCK_DB_NAME: platform_mock
+      MOCK_DB_USER: ${MOCK_DB_USER:-platform_mock}
+      MOCK_DB_PASSWORD: ${MOCK_DB_PASSWORD:-platform-mock-demo}
+    volumes:
+      - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
+      - mysql-data:/var/lib/mysql
+    # TCP ping: the server only listens on TCP after the init scripts have finished.
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    # Not published: the host may already run its own MySQL on 3306.
+
+  service:
+    build: ./service
+    environment:
+      <<: *platform-credentials
+      YII_DEBUG: ${YII_DEBUG:-0}
+      DB_HOST: mysql
+      DB_NAME: daily_pass
+      DB_TEST_NAME: daily_pass_test
+      DB_USER: ${DB_USER:-daily_pass}
+      DB_PASSWORD: ${DB_PASSWORD:-daily-pass-demo}
+      PLATFORM_BASE_URL: http://platform-mock
+      DAILY_FEE: ${DAILY_FEE:-5.00}
+      CURRENCY: ${CURRENCY:-XTS}
+      BILLING_TZ: ${BILLING_TZ:-UTC}
+      GRACE_DAYS_LIMIT: ${GRACE_DAYS_LIMIT:-3}
+      E1326_MAX_ATTEMPTS: ${E1326_MAX_ATTEMPTS:-3}
+      SMS_SOURCE_ADDRESS: ${SMS_SOURCE_ADDRESS:-tel:77000}
+    ports:
+      - "${SERVICE_PORT:-8080}:80"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck: &http-health
+      test: ["CMD", "php", "-r", "exit(@file_get_contents('http://localhost/health') === false ? 1 : 0);"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  platform-mock:
+    build: ./platform-mock
+    environment:
+      <<: *platform-credentials
+      YII_DEBUG: ${YII_DEBUG:-0}
+      DB_HOST: mysql
+      DB_NAME: platform_mock
+      DB_USER: ${MOCK_DB_USER:-platform_mock}
+      DB_PASSWORD: ${MOCK_DB_PASSWORD:-platform-mock-demo}
+      SERVICE_BASE_URL: http://service
+    ports:
+      - "${PLATFORM_MOCK_PORT:-8081}:80"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck: *http-health
+
+volumes:
+  mysql-data:

@@ -50,4 +50,26 @@ if [ "$fail" -ne 0 ]; then
     echo "check: FAILED" >&2
     exit 1
 fi
+
+# Full mode: lint PHP and run the test suite in the images that ship.
+# Checks the working tree, rebuilt into the images. CHECK_FAST=1 skips this part.
+if [ "${CHECK_FAST:-0}" != "1" ]; then
+    export MSYS_NO_PATHCONV=1  # Git Bash: keep container paths as they are
+    docker info >/dev/null 2>&1 || { echo "check: Docker is not running (CHECK_FAST=1 skips Docker checks)" >&2; exit 1; }
+
+    docker compose build --quiet service platform-mock
+
+    lint='set -o pipefail; find . -path ./vendor -prune -o -name "*.php" -print0 | xargs -0 -n1 php -l | { grep -v "^No syntax errors detected" || true; }'
+    for app in service platform-mock; do
+        docker compose run --rm --no-deps -T --entrypoint bash "$app" -c "$lint" \
+            || problem "PHP syntax errors in $app"
+    done
+
+    docker compose run --rm -T service bin/test.sh || problem "service test suite failed"
+
+    if [ "$fail" -ne 0 ]; then
+        echo "check: FAILED" >&2
+        exit 1
+    fi
+fi
 echo "check: OK"

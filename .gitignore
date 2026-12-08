@@ -1,0 +1,16 @@
+# Local overrides of docker-compose defaults
+.env
+
+# Installed inside the Docker image
+vendor/
+
+# Yii runtime and test output
+runtime/
+**/tests/_output/
+**/tests/Support/_generated/
+
+# IDE / OS
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store

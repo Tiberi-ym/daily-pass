@@ -17,36 +17,50 @@
 
 ## Стек
 
-- PHP 8.3, **Yii2** (basic app template) — и `service/`, и `platform-mock/`.
-- **MySQL 8** (InnoDB) — один контейнер, две БД: `daily_pass` (service) и `platform_mock` (mock).
-- Тесты: **Codeception** (стандарт Yii2), unit + functional, против реальной MySQL (`daily_pass_test`).
+- PHP 8.3 + Apache (`php:8.3-apache`), **Yii2 2.0.x** — минимальное API-приложение без
+  шаблона basic (без assets, views, gii, debug), и `service/`, и `platform-mock/`.
+- **MySQL 8.4** (InnoDB) — один контейнер, три БД: `daily_pass` (service), `daily_pass_test`
+  (тесты service), `platform_mock` (mock, отдельный пользователь без доступа к БД service).
+- Тесты: **Codeception 5** + модули Yii2/REST, против реальной MySQL (`daily_pass_test`).
 - Всё запускается `docker compose up` на чистой машине, где есть только Docker.
 
 ## Структура репозитория
 
 ```
-docker-compose.yml
+docker-compose.yml  .env.example
 service/            # Yii2: подписки, вебхуки, биллинг
-  Dockerfile, docker/entrypoint.sh
-  config/ controllers/ models/ components/ commands/ migrations/ tests/
-platform-mock/      # Yii2: мок Carrier Platform + мини-UI/admin-эндпоинты
-  Dockerfile, docker/entrypoint.sh
-  ...
-docker/mysql/init/  # SQL для создания БД daily_pass, daily_pass_test, platform_mock
-README.md  DECISIONS.md  ASSIGNMENT_SHORT.md
+  Dockerfile  docker/{entrypoint.sh,apache.conf}  bin/test.sh  yii  web/index.php
+  config/{env,common,web,console}.php  components/ controllers/ migrations/ tests/
+platform-mock/      # Yii2: мок Carrier Platform + admin-эндпоинты (та же структура, без тестов)
+docker/mysql/init/  # 01-databases.sh: daily_pass_test, platform_mock + пользователь мока
+scripts/            # check.sh (проверки), claude-stop-hook.sh
+.githooks/          # pre-commit → scripts/check.sh
+README.md  DECISIONS.md  PLAN.md  ASSIGNMENT_SHORT.md
 ```
+
+Конфиг: `config/env.php` даёт `env('NAME')` — обязательная переменная, без значения по
+умолчанию в коде (умолчания только в compose). Логи — в stderr (`StderrLogTarget`), без
+дампа `$_POST`/`$_SERVER` и без SQL-логов фреймворка (в них были бы идентификаторы абонентов).
+`env.php`, `StderrLogTarget`, `HealthController`, Dockerfile и entrypoint намеренно
+продублированы в двух приложениях: это два независимых деплоя.
 
 ## Docker / воспроизводимость (жёсткий gate)
 
 - `docker compose up` — без `.env`, без ручных шагов. Значения по умолчанию задаются в
   compose через `${VAR:-default}`; `.env.example` документирует переменные.
-- `composer install` выполняется **в Dockerfile** (multi-stage `composer` image); `vendor/` не коммитим.
-- Entrypoint: дождаться MySQL (healthcheck + `depends_on: condition: service_healthy`),
-  `php yii migrate --interactive=0`, затем запуск веб-сервера.
-- Отдельный сервис `scheduler` (тот же образ service) — цикл `php yii billing/run` по
-  интервалу из env. Включается/выключается `BILLING_SCHEDULER_ENABLED`.
-- Порты наружу: service `8080`, mock `8081`. MySQL наружу **не публиковать** (или `3307`) —
-  на машине стоит OpenServer со своим MySQL на 3306.
+- `composer install` выполняется **в Dockerfile** (бинарник из образа `composer:2`) по
+  закоммиченному `composer.lock`; `vendor/` не коммитим. В образ service входят dev-зависимости,
+  чтобы тесты шли в том же образе. Lock обновлять так (без локального PHP):
+  `docker run --rm -v "<abs path>\service:/app" -w /app composer:2 composer update --no-install`.
+- Ожидание MySQL — healthcheck + `depends_on: condition: service_healthy`. Entrypoint делает
+  `php yii migrate --interactive=0` только перед запуском Apache; другие команды
+  (`bin/test.sh`, `php yii ...`) выполняются как есть.
+- Сервис `scheduler` (тот же образ service, цикл `php yii billing/run`) добавляется на этапе 5
+  вместе с командой биллинга — не раньше.
+- Порты наружу: service `8080`, mock `8081` (`SERVICE_PORT`, `PLATFORM_MOCK_PORT`). MySQL наружу
+  **не публикуется** — на машине стоит OpenServer со своим MySQL на 3306.
+- Docker Desktop на этой машине иногда обрывает соединение (`error during connect ... EOF`):
+  это сбой движка, не кода — команду просто повторить.
 - **Окончания строк:** `core.autocrlf=true` на этой машине. В `.gitattributes` обязательно
   `*.sh text eol=lf` (и Dockerfile) — иначе entrypoint с CRLF упадёт в Linux-контейнере
   у проверяющего.
@@ -55,11 +69,24 @@ README.md  DECISIONS.md  ASSIGNMENT_SHORT.md
 ## Команды
 
 ```bash
-docker compose up --build                                   # всё поднять
-docker compose run --rm service vendor/bin/codecept run     # тесты service
-docker compose exec service php yii billing/run             # прогнать биллинг вручную
-docker compose exec service php yii billing/run --date=2026-12-08   # за конкретный день (демо/тесты)
+docker compose up --build -d --wait                         # всё поднять (health: :8080/health, :8081/health)
+docker compose run --rm service bin/test.sh                 # тесты service на daily_pass_test
+docker compose run --rm service bin/test.sh Functional      # один suite / тест — аргументы codecept run
+bash scripts/check.sh                                       # всё: гигиена + php -l + тесты (≈15 с)
+CHECK_FAST=1 bash scripts/check.sh                          # только гигиена, без Docker
+git config core.hooksPath .githooks                         # включить pre-commit (один раз на клон)
 ```
+
+Появятся на этапе 5:
+
+```bash
+docker compose exec service php yii billing/run                     # прогнать биллинг вручную
+docker compose exec service php yii billing/run --date=2026-12-08   # за конкретный день
+```
+
+Проверки: pre-commit запускает полный `check.sh` (собирает образы из рабочего дерева).
+Хук Claude Code `Stop` (`.claude/settings.json`) запускает быстрый режим и блокирует
+завершение хода при нарушениях — их нужно исправить, а не обходить.
 
 ---
 

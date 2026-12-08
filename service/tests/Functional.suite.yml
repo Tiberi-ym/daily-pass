@@ -1,0 +1,9 @@
+# HTTP-level tests of the service API, run in-process through the Yii2 module.
+actor: FunctionalTester
+modules:
+    enabled:
+        - Yii2:
+              configFile: config/web.php
+        - REST:
+              depends: Yii2
+              url: /

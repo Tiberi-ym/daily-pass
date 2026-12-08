@@ -47,19 +47,23 @@
 ## 3. Чек-лист задач
 
 ### Этап 0 — подготовка
-- [ ] **T0.1** `.gitattributes` (LF для `*.sh`, Dockerfile), `.gitignore`, `.env.example`, копия задания.
+- [x] **T0.1** `.gitattributes` (LF для `*.sh`, Dockerfile), `.gitignore`, `.env.example`, копия задания.
   **Готово:** `git ls-files --eol` показывает `lf` для скриптов.
 - [x] **T0.2** `scripts/check.sh` (LF и атрибут `eol=lf` у скриптов/Dockerfile; запрет `vendor/`, `.env`;
   литералы паролей/`applicationId` в PHP вне тестов) + `.githooks/pre-commit`, `core.hooksPath=.githooks`.
   **Готово:** коммит с CRLF-скриптом или паролем в PHP блокируется; чистое дерево проходит.
 
 ### Этап 1 — каркас (поднимается с нуля)
-- [ ] **T1.1** `docker-compose.yml`: `mysql` (healthcheck), `service`, `scheduler`, `platform-mock`; init-SQL для трёх БД.
-- [ ] **T1.2** `service/`: Yii2 basic, Dockerfile (multi-stage composer), entrypoint: ожидание БД → `migrate` → web.
-- [ ] **T1.3** `platform-mock/`: то же.
-- [ ] **T1.4** Конфиг только из env (`PLATFORM_BASE_URL`, `PLATFORM_APP_ID`, `PLATFORM_PASSWORD`, `DAILY_FEE`, `CURRENCY`, `BILLING_TZ`, `GRACE_DAYS_LIMIT`, `E1326_MAX_ATTEMPTS`, `BILLING_SCHEDULER_ENABLED`, …).
-- [ ] **T1.5** В `scripts/check.sh`: `php -l` изменённых PHP-файлов и прогон Codeception через `docker compose run`.
-- [ ] **T1.6** Хук Claude Code (`Stop`) в `.claude/settings.json`, запускающий `scripts/check.sh`.
+- [x] **T1.1** `docker-compose.yml`: `mysql` (healthcheck), `service`, `platform-mock`; init-скрипт для трёх БД.
+  Сервис `scheduler` перенесён в T5.5 — появится вместе с командой биллинга.
+- [x] **T1.2** `service/`: минимальное Yii2 API-приложение, Dockerfile, entrypoint: `migrate` → Apache; `GET /health` с запросом в БД.
+- [x] **T1.3** `platform-mock/`: то же (без dev-зависимостей и тестов).
+- [x] **T1.4** Конфиг только из env через `env()` (fail fast, без умолчаний в коде); умолчания — в compose.
+  `BILLING_SCHEDULER_ENABLED` добавится в T5.5.
+- [x] **T1.5** В `scripts/check.sh`: `php -l` всех PHP-файлов обоих приложений и прогон Codeception через `docker compose run`
+  (`CHECK_FAST=1` — без Docker). Проверено: синтаксическая ошибка ловится.
+- [x] **T1.6** Хук Claude Code (`Stop`) в `.claude/settings.json` → `scripts/claude-stop-hook.sh` (быстрый режим, exit 2 при нарушениях,
+  без зацикливания). Проверен подачей входа в скрипт; сработает со следующей сессии.
   **Готово (этап):** `docker compose down -v && docker compose build --no-cache && docker compose up` → `GET :8080/health` и `GET :8081/health` = 200; ни одного ручного шага.
 
 ### Этап 2 — platform-mock
@@ -89,7 +93,8 @@
 - [ ] **T5.2** Повторы E1326/E1318 с backoff, тот же id, bounded.
 - [ ] **T5.3** Grace-политика: GRACE / сброс / SUSPENDED.
 - [ ] **T5.4** E1308 → SUSPENDED без повторов; E1337 → CHARGED + флаг сверки; UNKNOWN → дозавершение тем же id.
-- [ ] **T5.5** Receipt SMS с `referenceId`; console `yii billing/run [--date]`, `POST /admin/billing/run`, scheduler-цикл.
+- [ ] **T5.5** Receipt SMS с `referenceId`; console `yii billing/run [--date]`, `POST /admin/billing/run`;
+  сервис `scheduler` в compose (цикл `billing/run`, `BILLING_SCHEDULER_ENABLED`, `BILLING_INTERVAL_SECONDS`).
   **Готово:** К3, К4, К6, К7, К8, К9, К10 проходят.
 
 ### Этап 6 — F4 opt-out

@@ -1,7 +1,8 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Everything is built into Linux containers: text files are LF on every checkout,
+# including Windows with core.autocrlf=true.
+* text=auto eol=lf
 
-# Executed inside Linux containers: must stay LF on every checkout, including Windows.
+# Executed directly: stated explicitly, check.sh verifies these.
 *.sh text eol=lf
 Dockerfile text eol=lf
 **/Dockerfile text eol=lf
