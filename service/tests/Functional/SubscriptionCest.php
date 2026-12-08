@@ -159,11 +159,90 @@ class SubscriptionCest
                 'outcome' => 'CHARGED',
                 'externalTrxId' => "DP-$id-" . $today->format('Ymd'),
                 'referenceId' => 'REF-1',
+                'needsReconciliation' => false,
             ],
         ]);
         $charges = $I->grabDataFromResponseByJsonPath('$.charges')[0];
         $I->assertSame(['SUCCESS', 'FAILED_TRANSIENT'], array_column($charges, 'status'), 'newest first');
         $I->assertSame('5.00', $charges[0]['amount']);
+    }
+
+    /** В16: today's day closed by E1337 after a lost answer — charged, no reference, flagged for reconciliation. */
+    public function statusShowsDuplicateChargeForReconciliation(FunctionalTester $I): void
+    {
+        $id = $I->haveRow('subscriber', ['subscriber_ref' => self::MSISDN, 'status' => 'ACTIVE']);
+        $today = (new DateTimeImmutable('now', new DateTimeZone(Yii::$app->params['billing']['timezone'])));
+        $trx = "DP-$id-" . $today->format('Ymd');
+        $I->haveRow('billing_day', [
+            'subscriber_id' => $id,
+            'billing_date' => $today->format('Y-m-d'),
+            'external_trx_id' => $trx,
+            'outcome' => 'CHARGED',
+        ]);
+        foreach ([1 => ['UNKNOWN', null], 2 => ['DUPLICATE', 'E1337']] as $attemptNo => [$status, $code]) {
+            $I->haveRow('charge_attempt', [
+                'subscriber_id' => $id,
+                'billing_date' => $today->format('Y-m-d'),
+                'external_trx_id' => $trx,
+                'attempt_no' => $attemptNo,
+                'amount' => '5.00',
+                'currency' => 'XTS',
+                'status' => $status,
+                'status_code' => $code,
+            ]);
+        }
+
+        $I->sendGet('/subscriptions/' . rawurlencode(self::MSISDN));
+
+        $I->seeResponseCodeIs(200);
+        $I->seeResponseContainsJson(['today' => [
+            'charged' => true,
+            'outcome' => 'CHARGED',
+            'externalTrxId' => $trx,
+            'referenceId' => null,
+            'needsReconciliation' => true,
+        ]]);
+        $I->assertNotNull($I->grabDataFromResponseByJsonPath('$.today.chargedAt')[0]);
+        $I->seeResponseContainsJson(['reconciliationDays' => [$today->format('Y-m-d')]]);
+    }
+
+    /**
+     * A day needs reconciliation for good: an E1337 of a past day stays listed. An UNKNOWN followed by
+     * S1000 on the same id does not: the S1000 proves the earlier call had not charged (it would be E1337).
+     */
+    public function reconciliationListsUnresolvedDays(FunctionalTester $I): void
+    {
+        $id = $I->haveRow('subscriber', ['subscriber_ref' => self::MSISDN, 'status' => 'ACTIVE']);
+        $days = [
+            '2026-12-06' => [['UNKNOWN', null], ['SUCCESS', 'S1000']],
+            '2026-12-07' => [['UNKNOWN', null], ['DUPLICATE', 'E1337']],
+        ];
+        foreach ($days as $date => $attempts) {
+            $trx = "DP-$id-" . str_replace('-', '', $date);
+            $I->haveRow('billing_day', [
+                'subscriber_id' => $id,
+                'billing_date' => $date,
+                'external_trx_id' => $trx,
+                'outcome' => 'CHARGED',
+            ]);
+            foreach ($attempts as $i => [$status, $code]) {
+                $I->haveRow('charge_attempt', [
+                    'subscriber_id' => $id,
+                    'billing_date' => $date,
+                    'external_trx_id' => $trx,
+                    'attempt_no' => $i + 1,
+                    'amount' => '5.00',
+                    'currency' => 'XTS',
+                    'status' => $status,
+                    'status_code' => $code,
+                ]);
+            }
+        }
+
+        $I->sendGet('/subscriptions/' . rawurlencode(self::MSISDN));
+
+        $I->seeResponseCodeIs(200);
+        $I->assertSame(['2026-12-07'], $I->grabDataFromResponseByJsonPath('$.reconciliationDays')[0]);
     }
 
     /** К11 before today's charge. */

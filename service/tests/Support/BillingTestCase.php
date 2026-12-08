@@ -40,24 +40,31 @@ abstract class BillingTestCase extends Unit
             'timezone' => 'UTC',
             'graceDaysLimit' => 3,
             'insufficientBalanceMaxAttempts' => 3,
+            'throttledMaxAttempts' => 3,
         ];
         $this->platform = new FakePlatformClient();
     }
 
-    protected function billing(?Closure $beforeLock = null): BillingService
+    protected function billing(?Closure $beforeLock = null, ?Closure $beforeCharge = null): BillingService
     {
         return new BillingService($this->platform, function (int $microseconds): void {
             $this->sleeps[] = $microseconds;
-        }, $beforeLock);
+        }, $beforeLock, $beforeCharge);
     }
 
-    protected function createSubscriber(string $status = 'ACTIVE', int $graceDays = 0, string $ref = self::REF): int
-    {
+    /** @param string $createdAt UTC; before every billing day the tests use, unless a test is about it */
+    protected function createSubscriber(
+        string $status = 'ACTIVE',
+        int $graceDays = 0,
+        string $ref = self::REF,
+        string $createdAt = '2026-12-01 00:00:00',
+    ): int {
         $db = Yii::$app->db;
         $db->createCommand()->insert('subscriber', [
             'subscriber_ref' => $ref,
             'status' => $status,
             'grace_days' => $graceDays,
+            'created_at' => $createdAt,
         ])->execute();
 
         return (int) $db->getLastInsertID();

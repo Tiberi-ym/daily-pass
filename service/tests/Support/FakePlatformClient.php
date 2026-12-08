@@ -20,6 +20,8 @@ final class FakePlatformClient implements PlatformClient
     public const CHARGED_THEN_TIMEOUT = 'CHARGED_THEN_TIMEOUT';
 
     public string $defaultDebitCode = 'S1000';
+    /** referenceId of a successful charge = prefix + externalTrxId. */
+    public string $referencePrefix = 'REF-';
     /** Answer to every /subscription/send call. */
     public string $subscriptionCode = 'S1000';
     /** @var (Closure(): void)|null runs at the start of every /subscription/send call */
@@ -56,7 +58,7 @@ final class FakePlatformClient implements PlatformClient
 
     public function referenceFor(string $externalTrxId): string
     {
-        return 'REF-' . $externalTrxId;
+        return $this->referencePrefix . $externalTrxId;
     }
 
     public function subscription(string $subscriberRef, bool $optIn): PlatformResponse

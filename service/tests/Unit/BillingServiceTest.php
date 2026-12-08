@@ -5,14 +5,12 @@ declare(strict_types=1);
 namespace Tests\Unit;
 
 use Codeception\Attribute\DataProvider;
-use Codeception\Attribute\Group;
 use Tests\Support\BillingTestCase;
 use Tests\Support\FakePlatformClient;
 use Yii;
 use yii\db\Query;
 
-/** Money paths of the daily job (PLAN.md §4). Red until billing exists (stage 5). */
-#[Group('pending-billing')]
+/** Money paths of the daily job (PLAN.md §4). */
 final class BillingServiceTest extends BillingTestCase
 {
     /** К3 */
@@ -196,6 +194,80 @@ final class BillingServiceTest extends BillingTestCase
         $this->assertSame(1, $this->platform->successfulCharges());
         $this->assertSame('CHARGED', $this->billingDay($id)['outcome']);
         $this->assertCount(1, $this->platform->sms);
+    }
+
+    /** В21: throttling has its own counter and does not use up the day's balance attempts. */
+    public function testThrottlingDoesNotUseBalanceAttempts(): void
+    {
+        $id = $this->createSubscriber();
+        $this->platform->queueDebit('E1318', 'E1318', 'E1326', 'S1000');
+
+        $this->billing()->runForDate(self::DAY);
+
+        $this->assertSame(array_fill(0, 4, self::TRX), $this->debitTrxIds());
+        $this->assertSame('CHARGED', $this->billingDay($id)['outcome']);
+        $subscriber = $this->subscriber($id);
+        $this->assertSame('ACTIVE', $subscriber['status']);
+        $this->assertSame(0, (int) $subscriber['grace_days']);
+    }
+
+    /** В21: E1326_MAX_ATTEMPTS counts every E1326 of the billing day, whichever run made it. */
+    public function testBalanceAttemptLimitCoversTheWholeDay(): void
+    {
+        $id = $this->createSubscriber();
+        $this->platform->queueDebit('E1326', 'E1326', FakePlatformClient::TIMEOUT);
+        $this->billing()->runForDate(self::DAY);
+        $this->assertSame('IN_PROGRESS', $this->billingDay($id)['outcome']);
+
+        $this->platform->queueDebit('E1326', 'E1326', 'E1326');
+        $this->billing()->runForDate(self::DAY);
+
+        $codes = array_column($this->attempts($id), 'status_code');
+        $this->assertSame(['E1326', 'E1326', null, 'E1326'], $codes, 'one more balance attempt, then the day is closed');
+        $this->assertSame('NOT_CHARGED', $this->billingDay($id)['outcome']);
+        $subscriber = $this->subscriber($id);
+        $this->assertSame('GRACE', $subscriber['status']);
+        $this->assertSame(1, (int) $subscriber['grace_days']);
+    }
+
+    /** The result is written after the money moved: an oversized platform value must not fail that write. */
+    public function testOversizedReferenceIsStoredTruncated(): void
+    {
+        $id = $this->createSubscriber();
+        $this->platform->referencePrefix = str_repeat('R', 100);
+
+        $this->billing()->runForDate(self::DAY);
+
+        $this->assertSame('CHARGED', $this->billingDay($id)['outcome']);
+        $attempt = $this->attempts($id)[0];
+        $this->assertSame('SUCCESS', $attempt['status']);
+        $this->assertSame(str_repeat('R', 64), $attempt['reference_id']);
+    }
+
+    /** В20: a subscriber is billed from the billing day of the opt-in on, not for earlier days. */
+    public function testSubscriberCreatedAfterBillingDayIsNotCharged(): void
+    {
+        $this->createSubscriber(createdAt: '2026-12-09 10:00:00');
+
+        $this->billing()->runForDate(self::DAY);
+        $this->assertSame([], $this->platform->debitCalls);
+        $this->assertFalse((new Query())->from('billing_day')->exists());
+
+        $this->billing()->runForDate('2026-12-09');
+        $this->assertSame(['DP-1-20261209'], $this->debitTrxIds());
+    }
+
+    /** В20: the creation day is taken in BILLING_TZ: 20:00 UTC on the 8th is already the 9th at UTC+5. */
+    public function testCreationDayFollowsBillingTimezone(): void
+    {
+        Yii::$app->params['billing']['timezone'] = 'Asia/Tashkent';
+        $this->createSubscriber(createdAt: '2026-12-08 20:00:00');
+
+        $this->billing()->runForDate(self::DAY);
+        $this->assertSame([], $this->platform->debitCalls);
+
+        $this->billing()->runForDate('2026-12-09');
+        $this->assertSame(['DP-1-20261209'], $this->debitTrxIds());
     }
 
     /** К16: a previous process stopped after starting the day; the next run finishes it with the same id. */

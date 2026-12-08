@@ -80,6 +80,26 @@ final class InputValidatorTest extends Unit
         ];
     }
 
+    #[DataProvider('dates')]
+    public function testDate(string $value, bool $valid): void
+    {
+        $this->assertSame($valid, InputValidator::isDate($value));
+    }
+
+    public static function dates(): array
+    {
+        return [
+            'billing day' => ['2026-12-08', true],
+            'leap day' => ['2028-02-29', true],
+            'impossible date' => ['2026-02-30', false],
+            'no leading zeros' => ['2026-12-8', false],
+            'compact' => ['20261208', false],
+            'with time' => ['2026-12-08T00:00:00', false],
+            'trailing newline' => ["2026-12-08\n", false],
+            'empty' => ['', false],
+        ];
+    }
+
     #[DataProvider('amounts')]
     public function testAmount(string $value, bool $valid): void
     {

@@ -34,7 +34,7 @@
 | В5 | Семантика E1337 / схема externalTrxId (Н1) | ✅ решено | вариант «дубль = только успешно списанный id» |
 | В6 | Списывать ли сразу при opt-in? | ⏳ по умолчанию | Нет — спишет ближайший прогон биллинга (в т.ч. в тот же день) |
 | В7 | Можно ли подписаться повторно из SUSPENDED / INACTIVE? | ⏳ по умолчанию | Да, новый opt-in → ACTIVE, `grace_days=0` |
-| В8 | Сообщать платформе `action:"0"` при SUSPENDED? | ⏳ по умолчанию | Нет, только локальный статус + SMS-уведомление |
+| В8 | Сообщать платформе `action:"0"` при SUSPENDED? | ⏳ по умолчанию | Нет, только локальный статус; SMS при SUSPENDED не шлём (К9: без списания — ни одного SMS) |
 | В9 | `BILLING_TZ` | ⏳ по умолчанию | `UTC` |
 | В10 | Язык README / DECISIONS / кода | ⏳ по умолчанию | английский |
 | В11 | Сумма и валюта | ⏳ по умолчанию | `5.00 XTS` из env |
@@ -47,6 +47,9 @@
 
 | В18 | REGISTERED-вебхук для INACTIVE (в т.ч. после нашего STOP): возвращать ли в ACTIVE? `last_event_at` смешивает наши часы (opt-in/STOP) и часы платформы (`timeStamp`), а `applicationId` не секрет — запоздавший или поддельный REGISTERED возобновил бы списания после STOP (F4). | ✅ решено | REGISTERED создаёт и активирует только нового подписчика (строки ещё не было). INACTIVE и SUSPENDED вебхук не возвращает — только наш opt-in (`POST /subscriptions`). |
 | В19 | Ответ на некорректный вебхук: контракт описывает только S1000. | ✅ решено | Невалидное поле → HTTP 400 `E1300`, чужой `applicationId` → HTTP 401 `E1312` (коды мока); событие не сохраняется. Описать в DECISIONS.md. |
+
+| В20 | Дата прогона (ревью этапа 5): `billing/run` и `/admin/billing/run` принимали любую дату — прогоны за будущие/давние дни давали лишние списания в один реальный день, в том числе за дни до opt-in. | ✅ решено | `POST /admin/billing/run` — только дата не позже сегодняшней в `BILLING_TZ`, иначе 422. CLI `billing/run --date` без ограничения (демо К7). При любом запуске подписчик, созданный позже billing-дня (дата `created_at` в `BILLING_TZ` > дня), за этот день не списывается. |
+| В21 | Счётчик повторов (ревью этапа 5): общий на E1318/E1326 и только в пределах прогона — E1318, E1318, E1326 давали GRACE после одной попытки по балансу, а прогоны после неизвестного исхода — больше 3 E1326 за день. | ✅ решено | Повторы E1326 — внутри прогона, но лимит `E1326_MAX_ATTEMPTS` считается на весь billing-день по попыткам `charge_attempt` с этим `externalTrxId` (не больше 3 E1326 за день при любом числе прогонов). E1318 — отдельный счётчик в прогоне (`E1318_MAX_ATTEMPTS`), лимит E1326 не расходует. Паузы: 1 с, 2 с, … + jitter до 0,5 с. |
 
 ⏳ = принято по умолчанию, работаем так, пока не скажут иначе. ❓ = нужно решение до этапа 5.
 
@@ -106,16 +109,21 @@
   Гонки opt-in и вебхука по новому ref — unit `SubscriptionRaceTest` (два соединения, закоммиченные данные).
 
 ### Этап 5 — F3 биллинг
-- [ ] **T5.1** `BillingService::runForDate(date)`: выборка ACTIVE/GRACE → на каждого две транзакции (В13): (1) lock → перепроверка → `billing_day IN_PROGRESS` + `charge_attempt PENDING` → commit; (2) lock → перепроверка (STOP → `CANCELLED`/`SKIPPED`) → Direct Debit → результат → commit.
-- [ ] **T5.2** Повторы E1326/E1318 с backoff, тот же id, bounded.
-- [ ] **T5.3** Grace-политика: GRACE / сброс / SUSPENDED.
-- [ ] **T5.4** E1308 → SUSPENDED без повторов; E1337 → CHARGED + флаг сверки; UNKNOWN → дозавершение тем же id.
+- [x] **T5.1** `BillingService::runForDate(date)`: выборка ACTIVE/GRACE → на каждого две транзакции (В13): (1) lock → перепроверка → `billing_day IN_PROGRESS` + `charge_attempt PENDING` → commit; (2) lock → перепроверка (STOP → `CANCELLED`/`SKIPPED`) → Direct Debit → результат → commit.
+- [x] **T5.2** Повторы E1326/E1318 с backoff, тот же id, bounded.
+- [x] **T5.3** Grace-политика: GRACE / сброс / SUSPENDED.
+- [x] **T5.4** E1308 → SUSPENDED без повторов; E1337 → CHARGED + флаг сверки; UNKNOWN → дозавершение тем же id.
   Заметка из ревью этапа 4: `SubscriptionService::status()` берёт сегодняшнее списание только по попытке `SUCCESS` —
   для дня, закрытого по E1337 (`DUPLICATE`, В16), `referenceId`/`chargedAt` будут пустыми; решить вместе с флагом сверки.
-- [ ] **T5.5** Receipt SMS с `referenceId`; console `yii billing/run [--date]`, `POST /admin/billing/run`;
+  Решено: флаг сверки выводится из журнала (без колонки): `today.needsReconciliation` = в дне есть попытка `DUPLICATE`
+  или `UNKNOWN` при закрытом дне; `status()` берёт попытку `SUCCESS` или `DUPLICATE` (`referenceId` = null, `chargedAt` есть).
+- [x] **T5.5** Receipt SMS с `referenceId`; console `yii billing/run [--date]`, `POST /admin/billing/run`;
   сервис `scheduler` в compose (цикл `billing/run`, `BILLING_SCHEDULER_ENABLED`, `BILLING_INTERVAL_SECONDS`).
   Снять `#[Group('pending-billing')]` с тестов и `--skip-group pending-billing` из `scripts/check.sh`.
   **Готово:** К3, К4, К6, К7, К8, К9, К10 проходят; шаг `billing/run` из К5 и К14 (перенесён с этапа 4) проверен.
+  Сделано: лимит E1318 — env `E1318_MAX_ATTEMPTS`; scheduler по умолчанию включён, раз в 3600 с; шов `beforeCharge`
+  и тест `BillingRaceTest::testOptOutBetweenIntentAndChargeCancels` (STOP между tx1 и tx2). Вручную на `docker compose up`
+  проверены К3–К10 и К14 (К10 — id заранее списан прямым вызовом Direct Debit мока, затем `billing/run` → E1337).
 
 ### Этап 6 — F4 opt-out
 - [ ] **T6.1** `POST /platform/mo`: `STOP` (нормализация регистра/пробелов) → `/subscription/send action:"0"` → INACTIVE → goodbye SMS; под той же блокировкой, что биллинг.
@@ -136,6 +144,11 @@
   Включить: В18 (вебхук не возвращает INACTIVE), В19 (ответы 400/401 на некорректный вебхук); известный пробел из ревью
   этапа 4 — таймаут `/subscription/send` при opt-in считается отказом (502), хотя исход неизвестен, и HTTP-вызов идёт под
   `FOR UPDATE` строки подписчика (платформа, синхронно шлющая REGISTERED, ждала бы эту блокировку до таймаута).
+  Из ревью этапа 5: квитанция теряется, если процесс упал после commit tx2 и до отправки SMS (списание записано,
+  повторно не шлём); `POST /admin/billing/run` без авторизации (только дата ≤ сегодня, В20); окно повторов E1326 —
+  несколько секунд внутри прогона (В21), следующие прогоны дня шлют только оставшиеся попытки; прогоны
+  сериализованы `GET_LOCK` (второй сразу выходит), поэтому `PENDING` под блокировкой = упавший процесс (В17);
+  длинные значения платформы (`referenceId` и др. > 64 символов) сохраняются обрезанными с предупреждением в логе.
 - [ ] **T8.3** Проверка секретов: `git grep -i password` — только env/примеры; логи без пароля и полных MSISDN.
 - [ ] **T8.4** Финальный прогон с нуля (свежий `git clone` в другую папку) + acceptance-чек-лист задания.
   **Готово:** все пункты acceptance checklist задания отмечены.

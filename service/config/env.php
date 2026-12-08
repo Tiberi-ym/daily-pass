@@ -16,3 +16,14 @@ function env(string $name): string
 
     return $value;
 }
+
+/** A required whole number of at least 1 (limits, counts); "0" or "3x" is a deployment error too. */
+function envPositiveInt(string $name): int
+{
+    $value = env($name);
+    if (preg_match('/^[1-9]\d{0,8}$/D', $value) !== 1) {
+        throw new RuntimeException("Environment variable $name must be a whole number of at least 1");
+    }
+
+    return (int) $value;
+}

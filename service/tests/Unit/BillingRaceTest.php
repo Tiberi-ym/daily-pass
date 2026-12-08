@@ -4,14 +4,13 @@ declare(strict_types=1);
 
 namespace Tests\Unit;
 
-use Codeception\Attribute\Group;
+use app\components\SubscriptionService;
 use Tests\Support\BillingTestCase;
 use Yii;
 use yii\db\Exception;
 use yii\db\Query;
 
-/** Opt-out vs an in-flight charging job. Red until billing exists (stage 5). */
-#[Group('pending-billing')]
+/** Opt-out vs an in-flight charging job. */
 final class BillingRaceTest extends BillingTestCase
 {
     /** MySQL error for NOWAIT on a row locked by another transaction. */
@@ -39,6 +38,63 @@ final class BillingRaceTest extends BillingTestCase
         $this->assertFalse(
             (new Query())->from('charge_attempt')->where(['status' => 'SUCCESS'])->exists(),
         );
+    }
+
+    /**
+     * К13 / В13: the STOP commits after the intent (billing_day + PENDING attempt) is recorded and
+     * before the row is locked for Direct Debit. The second transaction sees it: the platform is
+     * not called, so the attempt is CANCELLED (known not sent) and the day SKIPPED.
+     */
+    public function testOptOutBetweenIntentAndChargeCancels(): void
+    {
+        $id = $this->createSubscriber();
+
+        $commitStopElsewhere = static function () use ($id): void {
+            $other = clone Yii::$app->db;
+            $other->createCommand()->update('subscriber', ['status' => 'INACTIVE'], ['id' => $id])->execute();
+            $other->close();
+        };
+        $this->billing(beforeCharge: $commitStopElsewhere)->runForDate(self::DAY);
+
+        $this->assertSame([], $this->platform->debitCalls);
+        $this->assertSame('SKIPPED', $this->billingDay($id)['outcome']);
+        $this->assertSame(['CANCELLED'], array_column($this->attempts($id), 'status'));
+        $this->assertSame('INACTIVE', $this->subscriber($id)['status']);
+        $this->assertSame([], $this->platform->sms);
+    }
+
+    /**
+     * Two runs at once (scheduler and the admin endpoint): the second one exits without touching
+     * anything. Otherwise it would find the first run's PENDING attempt between its two
+     * transactions, take it for a crashed one and record a false UNKNOWN for reconciliation.
+     */
+    public function testConcurrentRunExitsWithoutTouchingTheDay(): void
+    {
+        $id = $this->createSubscriber();
+
+        $secondRun = function (): void {
+            static $started = false;
+            if ($started) {
+                return;
+            }
+            $started = true;
+            // Another process: its own connection, so the run lock is really contended.
+            $main = Yii::$app->db;
+            Yii::$app->set('db', clone $main);
+            try {
+                $this->billing()->runForDate(self::DAY);
+            } finally {
+                Yii::$app->db->close();
+                Yii::$app->set('db', $main);
+            }
+        };
+        $this->billing(beforeCharge: $secondRun)->runForDate(self::DAY);
+
+        $this->assertSame([self::TRX], $this->debitTrxIds());
+        $this->assertSame(['SUCCESS'], array_column($this->attempts($id), 'status'));
+        $this->assertSame('CHARGED', $this->billingDay($id)['outcome']);
+        $status = (new SubscriptionService($this->platform))->status(self::REF);
+        $this->assertSame([], $status['reconciliationDays']);
     }
 
     /**

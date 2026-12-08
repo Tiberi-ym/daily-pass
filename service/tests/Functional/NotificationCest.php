@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Functional;
 
+use app\components\BillingService;
 use Codeception\Attribute\DataProvider;
 use Codeception\Example;
 use Tests\Support\FakePlatformClient;
@@ -22,7 +23,7 @@ class NotificationCest
         $this->platform = $I->startWithFakePlatform();
     }
 
-    /** К5: the platform redelivers the same event; billing is checked again in stage 5. */
+    /** К5: the platform redelivers the same event; the next billing run charges once. */
     public function duplicateRegisteredDoesNotChargeTwice(FunctionalTester $I): void
     {
         $payload = $this->payload('REGISTERED', '2026-12-08T10:00:00.000+00:00');
@@ -40,6 +41,16 @@ class NotificationCest
         $I->assertSame([], $this->platform->debitCalls, 'a notification never charges');
         $I->assertSame([], $this->platform->subscriptionCalls);
         $I->assertSame([], $this->platform->sms, 'notifications send no SMS');
+
+        // Created now, so today is the subscriber's first billing day (В20).
+        $I->sendPost('/admin/billing/run');
+
+        $I->seeResponseCodeIs(200);
+        $I->assertSame(
+            ['DP-' . $subscriber['id'] . '-' . str_replace('-', '', BillingService::today())],
+            array_column($this->platform->debitCalls, 'externalTrxId'),
+        );
+        $I->assertSame(1, $this->platform->successfulCharges());
     }
 
     /** К14: the alias is stored and matched byte for byte; nothing is parsed out of it. */
@@ -55,6 +66,11 @@ class NotificationCest
         $I->sendGet('/subscriptions/' . rawurlencode($alias));
         $I->seeResponseCodeIs(200);
         $I->seeResponseContainsJson(['subscriberRef' => $alias, 'status' => 'ACTIVE']);
+
+        $I->sendPost('/admin/billing/run');
+
+        $I->seeResponseCodeIs(200);
+        $I->assertSame([$alias], array_column($this->platform->debitCalls, 'subscriberRef'), 'charged with the alias as is');
     }
 
     public function unregisteredDeactivates(FunctionalTester $I): void

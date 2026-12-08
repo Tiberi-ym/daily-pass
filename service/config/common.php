@@ -6,6 +6,7 @@ require_once __DIR__ . '/env.php';
 
 use app\components\HttpPlatformClient;
 use app\components\StderrLogTarget;
+use yii\base\Event;
 use yii\db\Connection;
 
 // Read here, not inside the component closure, so a missing variable fails at startup.
@@ -27,6 +28,11 @@ return [
             'username' => env('DB_USER'),
             'password' => env('DB_PASSWORD'),
             'charset' => 'utf8mb4',
+            // CURRENT_TIMESTAMP defaults (created_at) are in UTC whatever the server's zone:
+            // billing compares them with the end of a billing day converted to UTC.
+            'on afterOpen' => static function (Event $event): void {
+                $event->sender->createCommand("SET time_zone = '+00:00'")->execute();
+            },
         ],
         'log' => [
             'targets' => [
@@ -45,8 +51,9 @@ return [
             'dailyFee' => env('DAILY_FEE'),
             'currency' => env('CURRENCY'),
             'timezone' => env('BILLING_TZ'),
-            'graceDaysLimit' => (int) env('GRACE_DAYS_LIMIT'),
-            'insufficientBalanceMaxAttempts' => (int) env('E1326_MAX_ATTEMPTS'),
+            'graceDaysLimit' => envPositiveInt('GRACE_DAYS_LIMIT'),
+            'insufficientBalanceMaxAttempts' => envPositiveInt('E1326_MAX_ATTEMPTS'),
+            'throttledMaxAttempts' => envPositiveInt('E1318_MAX_ATTEMPTS'),
         ],
     ],
 ];

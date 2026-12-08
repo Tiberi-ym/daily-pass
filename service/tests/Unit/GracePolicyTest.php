@@ -4,11 +4,9 @@ declare(strict_types=1);
 
 namespace Tests\Unit;
 
-use Codeception\Attribute\Group;
 use Tests\Support\BillingTestCase;
 
-/** E1326 grace policy (CLAUDE.md, "Политика E1326"). Red until billing exists (stage 5). */
-#[Group('pending-billing')]
+/** E1326 grace policy (CLAUDE.md, "Политика E1326"). */
 final class GracePolicyTest extends BillingTestCase
 {
     /** К7 */

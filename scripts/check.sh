@@ -65,9 +65,7 @@ if [ "${CHECK_FAST:-0}" != "1" ]; then
             || problem "PHP syntax errors in $app"
     done
 
-    # Until stage 5 (PLAN.md T5.5) the money-path tests are red by design: they are written
-    # before billing exists. Remove the skip together with the group in stage 5.
-    docker compose run --rm -T service bin/test.sh --skip-group pending-billing || problem "service test suite failed"
+    docker compose run --rm -T service bin/test.sh || problem "service test suite failed"
 
     if [ "$fail" -ne 0 ]; then
         echo "check: FAILED" >&2

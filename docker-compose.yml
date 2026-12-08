@@ -32,7 +32,8 @@ services:
 
   service:
     build: ./service
-    environment:
+    image: daily-pass-service
+    environment: &service-env
       <<: *platform-credentials
       YII_DEBUG: ${YII_DEBUG:-0}
       DB_HOST: mysql
@@ -46,6 +47,7 @@ services:
       BILLING_TZ: ${BILLING_TZ:-UTC}
       GRACE_DAYS_LIMIT: ${GRACE_DAYS_LIMIT:-3}
       E1326_MAX_ATTEMPTS: ${E1326_MAX_ATTEMPTS:-3}
+      E1318_MAX_ATTEMPTS: ${E1318_MAX_ATTEMPTS:-3}
       SMS_SOURCE_ADDRESS: ${SMS_SOURCE_ADDRESS:-tel:77000}
     ports:
       - "${SERVICE_PORT:-8080}:80"
@@ -57,6 +59,25 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+
+  # The daily job: the service image running `php yii billing/run` in a loop (bin/scheduler.sh).
+  scheduler:
+    # Built by the service entry above, never pulled.
+    image: daily-pass-service
+    pull_policy: never
+    # An init process as PID 1 passes SIGTERM on, so `docker compose stop` ends the loop at once.
+    init: true
+    command: ["bin/scheduler.sh"]
+    environment:
+      <<: *service-env
+      BILLING_SCHEDULER_ENABLED: ${BILLING_SCHEDULER_ENABLED:-1}
+      BILLING_INTERVAL_SECONDS: ${BILLING_INTERVAL_SECONDS:-3600}
+    depends_on:
+      # The service applies the migrations before it reports healthy.
+      service:
+        condition: service_healthy
+      platform-mock:
+        condition: service_healthy
 
   platform-mock:
     build: ./platform-mock

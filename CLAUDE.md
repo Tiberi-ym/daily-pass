@@ -55,8 +55,9 @@ README.md  DECISIONS.md  PLAN.md  ASSIGNMENT_SHORT.md
 - Ожидание MySQL — healthcheck + `depends_on: condition: service_healthy`. Entrypoint делает
   `php yii migrate --interactive=0` только перед запуском Apache; другие команды
   (`bin/test.sh`, `php yii ...`) выполняются как есть.
-- Сервис `scheduler` (тот же образ service, цикл `php yii billing/run`) добавляется на этапе 5
-  вместе с командой биллинга — не раньше.
+- Сервис `scheduler` — тот же образ service, `bin/scheduler.sh` гоняет `php yii billing/run` в цикле
+  (`BILLING_INTERVAL_SECONDS`, по умолчанию 3600; `BILLING_SCHEDULER_ENABLED=0` — выключить).
+  Стартует после healthy service, то есть после миграций.
 - Порты наружу: service `8080`, mock `8081` (`SERVICE_PORT`, `PLATFORM_MOCK_PORT`). MySQL наружу
   **не публикуется** — на машине стоит OpenServer со своим MySQL на 3306.
 - Docker Desktop на этой машине иногда обрывает соединение (`error during connect ... EOF`):
@@ -75,13 +76,10 @@ docker compose run --rm service bin/test.sh Functional      # один suite / �
 bash scripts/check.sh                                       # всё: гигиена + php -l + тесты (≈15 с)
 CHECK_FAST=1 bash scripts/check.sh                          # только гигиена, без Docker
 git config core.hooksPath .githooks                         # включить pre-commit (один раз на клон)
-```
-
-Появятся на этапе 5:
-
-```bash
 docker compose exec service php yii billing/run                     # прогнать биллинг вручную
 docker compose exec service php yii billing/run --date=2026-12-08   # за конкретный день
+curl -X POST localhost:8080/admin/billing/run -H 'Content-Type: application/json' -d '{"date":"2026-12-08"}'
+BILLING_SCHEDULER_ENABLED=0 docker compose up -d --wait             # без автопрогонов (ручные демо)
 ```
 
 Проверки: pre-commit запускает полный `check.sh` (собирает образы из рабочего дерева).

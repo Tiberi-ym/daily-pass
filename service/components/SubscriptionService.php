@@ -136,12 +136,15 @@ final class SubscriptionService
             return null;
         }
 
-        $today = (new DateTimeImmutable('now', new DateTimeZone(Yii::$app->params['billing']['timezone'])))
-            ->format('Y-m-d');
+        $today = BillingService::today();
+        // A day closed by E1337 (DUPLICATE) was charged too, but its referenceId is not known (В16).
         $day = (new Query())
             ->select(['d.outcome', 'd.external_trx_id', 'a.reference_id', 'charged_at' => 'a.created_at'])
             ->from(['d' => 'billing_day'])
-            ->leftJoin(['a' => 'charge_attempt'], "a.external_trx_id = d.external_trx_id AND a.status = 'SUCCESS'")
+            ->leftJoin(
+                ['a' => 'charge_attempt'],
+                "a.external_trx_id = d.external_trx_id AND a.status IN ('SUCCESS', 'DUPLICATE')",
+            )
             ->where(['d.subscriber_id' => $subscriber['id'], 'd.billing_date' => $today])
             ->one();
         $attempts = (new Query())
@@ -149,6 +152,22 @@ final class SubscriptionService
             ->where(['subscriber_id' => $subscriber['id']])
             ->orderBy(['id' => SORT_DESC])
             ->all();
+        $outcomes = (new Query())
+            ->select(['outcome', 'billing_date'])
+            ->from('billing_day')
+            ->where(['subscriber_id' => $subscriber['id']])
+            ->indexBy('billing_date')
+            ->column();
+        $statusesByDay = [];
+        foreach ($attempts as $a) {
+            $statusesByDay[$a['billing_date']][] = $a['status'];
+        }
+        $reconciliationDays = [];
+        foreach ($statusesByDay as $date => $statuses) {
+            if (self::needsReconciliation($statuses, $outcomes[$date] ?? null)) {
+                $reconciliationDays[] = $date;
+            }
+        }
 
         return [
             'subscriberRef' => $subscriber['subscriber_ref'],
@@ -161,7 +180,10 @@ final class SubscriptionService
                 'externalTrxId' => $day['external_trx_id'] ?? null,
                 'referenceId' => $day['reference_id'] ?? null,
                 'chargedAt' => $day['charged_at'] ?? null,
+                'needsReconciliation' => in_array($today, $reconciliationDays, true),
             ],
+            // Billing days, newest first, whose charge must be checked against the platform's records.
+            'reconciliationDays' => $reconciliationDays,
             'charges' => array_map(static fn (array $a): array => [
                 'billingDate' => $a['billing_date'],
                 'externalTrxId' => $a['external_trx_id'],
@@ -174,6 +196,19 @@ final class SubscriptionService
                 'createdAt' => $a['created_at'],
             ], $attempts),
         ];
+    }
+
+    /**
+     * Derived from the journal, no flag is stored: a DUPLICATE (charged, the answer was lost), or an
+     * UNKNOWN on a day that will not be retried. An S1000 for the same id after an UNKNOWN proves the
+     * earlier call had not charged: the platform would have answered E1337.
+     *
+     * @param list<string> $statuses the day's attempt statuses
+     */
+    private static function needsReconciliation(array $statuses, ?string $outcome): bool
+    {
+        return in_array('DUPLICATE', $statuses, true)
+            || (in_array('UNKNOWN', $statuses, true) && !in_array('SUCCESS', $statuses, true) && $outcome !== 'IN_PROGRESS');
     }
 
     /**

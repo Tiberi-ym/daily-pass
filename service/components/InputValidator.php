@@ -39,6 +39,13 @@ final class InputValidator
         return new DateTimeImmutable($value);
     }
 
+    /** A billing day as Y-m-d; impossible dates are rejected. */
+    public static function isDate(string $value): bool
+    {
+        return preg_match('/^(\d{4})-(\d{2})-(\d{2})$/D', $value, $m) === 1
+            && checkdate((int) $m[2], (int) $m[3], (int) $m[1]);
+    }
+
     /** A positive amount as text with exactly two decimals; fits DECIMAL(10,2). Never a float. */
     public static function isAmount(string $value): bool
     {
