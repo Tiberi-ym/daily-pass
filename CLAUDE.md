@@ -98,7 +98,7 @@ docker compose exec service php yii billing/run --date=2026-12-08   # за ко�
 
 **charge_attempt** (журнал/аудит, append-only по смыслу): `id`, `subscriber_id`,
 `billing_date` (DATE), `external_trx_id`, `attempt_no`, `amount` (DECIMAL(10,2)), `currency`,
-`status` ∈ `PENDING | SUCCESS | FAILED_TRANSIENT | FAILED_PERMANENT | DUPLICATE | UNKNOWN`,
+`status` ∈ `PENDING | SUCCESS | FAILED_TRANSIENT | FAILED_PERMANENT | DUPLICATE | UNKNOWN | CANCELLED`,
 `status_code`, `status_detail`, `internal_trx_id`, `reference_id`, `created_at`, `updated_at`.
 
 **billing_day** (одна строка на подписчика на день — замок «не более одного списания»):
@@ -131,10 +131,13 @@ docker compose exec service php yii billing/run --date=2026-12-08   # за ко�
    алиас может быть маскированным/длинным). Один id на (подписчик, billing-день).
    Любой повтор в этот день (E1326, E1318, таймаут, рестарт) идёт **с тем же id**.
    Новый id = только новый billing-день. Так дубль блокируется и нашей БД, и платформой (E1337).
-2. **Строка `billing_day` создаётся до HTTP-вызова** (INSERT с UNIQUE-ключом в транзакции).
-   Нарушение уникальности = день уже обрабатывается/обработан → пропуск.
-3. **Гонка opt-out vs charge**: в транзакции биллинга `SELECT ... FOR UPDATE` строки subscriber,
-   перепроверка `status IN (ACTIVE, GRACE)` под блокировкой, и блокировка держится до записи
+2. **Строка `billing_day` создаётся до HTTP-вызова** и коммитится вместе с попыткой `PENDING`
+   отдельной транзакцией (В13): намерение списать видно в журнале, даже если процесс упадёт во
+   время HTTP. Строка уже есть: `IN_PROGRESS` → дозавершить тем же id; закрытый день → пропуск.
+3. **Гонка opt-out vs charge**: в транзакции, которая вызывает Direct Debit, `SELECT ... FOR UPDATE`
+   строки subscriber, перепроверка `status IN (ACTIVE, GRACE)` под блокировкой (STOP успел →
+   попытка `CANCELLED`, день `SKIPPED`, без вызова; если это `PENDING` от упавшего прогона,
+   попытка `UNKNOWN` на сверку — запрос мог дойти до платформы, В17), и блокировка держится до записи
    результата Direct Debit. Opt-out берёт ту же блокировку. Итог: либо STOP закоммичен раньше →
    job видит INACTIVE и пропускает; либо списание за сегодня завершено раньше STOP (легитимно).
    HTTP-клиент с жёстким таймаутом (connect/read), чтобы блокировка не висела.

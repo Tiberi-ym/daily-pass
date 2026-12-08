@@ -39,8 +39,13 @@
 | В10 | Язык README / DECISIONS / кода | ⏳ по умолчанию | английский |
 | В11 | Сумма и валюта | ⏳ по умолчанию | `5.00 XTS` из env |
 | В12 | Доступ в GRACE (что получает подписчик)? | ⏳ по умолчанию | Сервис абстрактный — GRACE влияет только на биллинг и статус |
+| В13 | Форма транзакции биллинга. Если `billing_day` + попытка `PENDING` пишутся в той же транзакции, что держит `FOR UPDATE` на время HTTP, падение процесса откатывает всё: состояние К16 (закоммиченные `IN_PROGRESS` + `PENDING`) недостижимо, журнал теряет попытку, по которой платформа могла списать (двойного списания нет — повтор тем же id получит E1337). Варианты: (а) одна транзакция, корректность держится на E1337; (б) сначала закоммитить `IN_PROGRESS` + `PENDING`, затем снова `FOR UPDATE`, перепроверка статуса, HTTP; (в) `GET_LOCK` на подписчика. Заодно: инвариант 2 в CLAUDE.md («нарушение уникальности → пропуск») расходится с К16 и инвариантом 4 (`IN_PROGRESS` → дозавершить тем же id). | ✅ решено | (б) Две транзакции. Tx1: `FOR UPDATE` подписчика, перепроверка статуса, `billing_day IN_PROGRESS` + попытка `PENDING`, `COMMIT` — намерение зафиксировано до HTTP. Tx2: снова `FOR UPDATE`, перепроверка; STOP успел → попытка `CANCELLED`, день `SKIPPED`, без вызова платформы; иначе Direct Debit и запись результата под блокировкой. Инвариант 2 в CLAUDE.md переформулирован: существующий `IN_PROGRESS` дозавершается тем же id, закрытый день пропускается. |
+| В14 | Незавершённые прошлые дни: дорабатывает ли прогон за сегодня `IN_PROGRESS` прошлых дней (падение около полуночи)? Иначе такой день не закрывается никогда. | ✅ решено | Да: каждый прогон сначала дорабатывает все незавершённые прошлые дни с их исходным `externalTrxId`, затем текущий день. |
+| В15 | Лимиты повторов: сколько попыток E1318 за прогон и итог дня при исчерпании; неизвестный исход — повтор внутри прогона или только в следующем, есть ли лимит; E1300/E1312 (точно «не списано», но класс unknown) — повтор в каждом цикле scheduler допустим? | ✅ решено | E1318: до 3 попыток с backoff в прогоне, тот же id; при исчерпании день остаётся открытым до следующего прогона, на grace не влияет. Неизвестный исход: в прогоне не повторяем, следующий прогон повторяет тем же id. E1300/E1312 — класс unknown, логируются как ошибка конфигурации. |
+| В16 | E1337 после потерянного ответа: слать ли квитанцию без `referenceId`; сбрасывать ли grace (деньги по факту списаны)? | ✅ решено | День `CHARGED` с флагом сверки, `grace_days = 0`, статус `ACTIVE`. Квитанция уходит без `referenceId` с пометкой, что номер будет уточнён. |
+| В17 | Рестарт после STOP: осталась попытка `PENDING` (процесс упал во время HTTP), а до рестарта подписчик отписался. Дошёл ли запрос до платформы — неизвестно; повтор тем же id может списать у отписавшегося. | ✅ решено | К платформе не обращаемся. Попытка → `UNKNOWN` (на сверку), день → `SKIPPED`. `CANCELLED` — только когда точно известно, что запроса не было (STOP замечен во второй транзакции того же прогона). |
 
-⏳ = принято по умолчанию, работаем так, пока не скажут иначе.
+⏳ = принято по умолчанию, работаем так, пока не скажут иначе. ❓ = нужно решение до этапа 5.
 
 ---
 
@@ -75,11 +80,12 @@
   **Готово:** каждый эндпоинт проверен `curl` из README; мок отдаёт S1000/E1326/E1308/E1337/E1318 по настройке.
 
 ### Этап 3 — ядро service (+ красные тесты на деньги)
-- [ ] **T3.1** Миграции: `subscriber`, `billing_day`, `charge_attempt`, `notification_event`, `sms_log` с UNIQUE-ключами из CLAUDE.md.
-- [ ] **T3.2** `PlatformClient` (интерфейс + HTTP-реализация, таймауты, маскирование в логах) и `FakePlatformClient` для тестов.
-- [ ] **T3.3** `ChargeCodeClassifier` (S1000 / retry-able / permanent / duplicate / unknown).
-- [ ] **T3.4** Валидаторы: MSISDN `^tel:\d{8,15}$`, непрозрачный алиас, сумма 2 знака.
-- [ ] **T3.5** Тесты на К3, К4, К6–К10, К13, К16 написаны по §4 и падают (реализации ещё нет).
+- [x] **T3.1** Миграции: `subscriber`, `billing_day`, `charge_attempt`, `notification_event`, `sms_log` с UNIQUE-ключами из CLAUDE.md.
+- [x] **T3.2** `PlatformClient` (интерфейс + HTTP-реализация, таймауты, маскирование в логах) и `FakePlatformClient` для тестов.
+- [x] **T3.3** `ChargeCodeClassifier` (S1000 / retry-able / permanent / duplicate / unknown).
+- [x] **T3.4** Валидаторы: MSISDN `^tel:\d{8,15}$`, непрозрачный алиас, сумма 2 знака.
+- [x] **T3.5** Тесты на К3, К4, К6–К10, К13, К16, К19, К20 написаны по §4 и падают (реализации ещё нет).
+  Они в группе `pending-billing`: красные в `bin/test.sh`, пропускаются в `scripts/check.sh` до T5.5.
   **Готово:** unit-тесты классификатора (К18) и валидаторов зелёные; тесты T3.5 существуют и красные по понятной причине.
 
 ### Этап 4 — F1, F2, F5
@@ -89,12 +95,13 @@
   **Готово:** контрольные примеры К1, К2, К5, К11 проходят вручную и в тестах.
 
 ### Этап 5 — F3 биллинг
-- [ ] **T5.1** `BillingService::runForDate(date)`: выборка ACTIVE/GRACE → на каждого: lock → перепроверка → `billing_day` → `charge_attempt` → Direct Debit → результат.
+- [ ] **T5.1** `BillingService::runForDate(date)`: выборка ACTIVE/GRACE → на каждого две транзакции (В13): (1) lock → перепроверка → `billing_day IN_PROGRESS` + `charge_attempt PENDING` → commit; (2) lock → перепроверка (STOP → `CANCELLED`/`SKIPPED`) → Direct Debit → результат → commit.
 - [ ] **T5.2** Повторы E1326/E1318 с backoff, тот же id, bounded.
 - [ ] **T5.3** Grace-политика: GRACE / сброс / SUSPENDED.
 - [ ] **T5.4** E1308 → SUSPENDED без повторов; E1337 → CHARGED + флаг сверки; UNKNOWN → дозавершение тем же id.
 - [ ] **T5.5** Receipt SMS с `referenceId`; console `yii billing/run [--date]`, `POST /admin/billing/run`;
   сервис `scheduler` в compose (цикл `billing/run`, `BILLING_SCHEDULER_ENABLED`, `BILLING_INTERVAL_SECONDS`).
+  Снять `#[Group('pending-billing')]` с тестов и `--skip-group pending-billing` из `scripts/check.sh`.
   **Готово:** К3, К4, К6, К7, К8, К9, К10 проходят.
 
 ### Этап 6 — F4 opt-out
@@ -124,11 +131,11 @@
 Дата по умолчанию: billing-день `2026-12-08`, `BILLING_TZ=UTC`, `DAILY_FEE=5.00`, `CURRENCY=XTS`.
 Подписчик A — `tel:1000000001` (после opt-in `subscriber.id = 1`, id транзакции `DP-1-20261208`).
 
-**Правило:** тесты на денежные примеры (К3, К4, К6–К10, К13, К16, К18) пишутся и должны падать
+**Правило:** тесты на денежные примеры (К3, К4, К6–К10, К13, К16, К18–К20) пишутся и должны падать
 **до** реализации этапов 5–6 — сразу после этапа 3. Остальные — вместе с реализацией этапа.
 Имена тестов — рабочие, уточняются при создании; при переименовании обновить столбец «Тест».
-Типы: unit = `tests/unit` (сервисы с `FakePlatformClient`, реальная MySQL),
-functional = `tests/functional` (HTTP-эндпоинты service), manual = проверка руками по README.
+Типы: unit = `tests/Unit` (сервисы с `FakePlatformClient`, реальная MySQL),
+functional = `tests/Functional` (HTTP-эндпоинты service), manual = проверка руками по README.
 
 | # | Сценарий | Шаги | Ожидаемый результат | Тест |
 |---|---|---|---|---|
@@ -144,9 +151,11 @@ functional = `tests/functional` (HTTP-эндпоинты service), manual = пр
 | К10 | E1337 / потерянный ответ | мок списал `DP-1-20261208`, а service получил таймаут (UNKNOWN); повторный прогон | повтор с тем же id → E1337 → день CHARGED (флаг сверки), второго списания в моке нет | unit `BillingServiceTest::testDuplicateAfterLostResponseMarksCharged` |
 | К11 | Статус | `GET /subscriptions/tel:1000000001` | статус, grace_days, сегодняшнее списание с `referenceId` или его отсутствие | functional `SubscriptionCest::statusShowsTodayCharge` |
 | К12 | STOP | `POST /admin/mo {"sourceAddress":"tel:1000000001","message":" stop "}`, затем `billing/run` | вызов `action:"0"`; A = INACTIVE; goodbye SMS; списание пропущено | functional `MoCest::stopOptsOutAndBillingSkips` |
-| К13 | Гонка STOP vs charge | тест: STOP коммитится между выборкой кандидатов и блокировкой | job перепроверяет под блокировкой и пропускает A; 0 списаний | unit `BillingRaceTest::testOptOutBetweenSelectAndLockSkipsCharge` |
+| К13 | Гонка STOP vs charge | тест: STOP коммитится между выборкой кандидатов и блокировкой | job перепроверяет под блокировкой и пропускает A; 0 списаний; строка подписчика заблокирована всё время Direct Debit (проба `FOR UPDATE NOWAIT` с другого соединения падает) | unit `BillingRaceTest::testOptOutBetweenSelectAndLockSkipsCharge`, `BillingRaceTest::testSubscriberRowIsLockedDuringDirectDebit` |
 | К14 | Маскированный алиас | вебхук REGISTERED с `subscriberId = "tel:B%3CmaskedXYZ"`, затем `billing/run` | создаётся/активируется подписчик, списание идёт с этим алиасом, ничего не парсится | functional `NotificationCest::maskedAliasIsTreatedAsOpaque` |
-| К15 | Невалидный ввод | opt-in `"msisdn":"1000000001"`, `"tel:12ab"`, пустое | 422, к платформе не обращаемся | unit `MsisdnValidatorTest` + functional `SubscriptionCest::invalidMsisdnRejected` |
-| К16 | Рестарт | `charge_attempt` PENDING (процесс упал до ответа), рестарт, `billing/run` | дозавершение тем же id; итог в моке — не больше 1 списания | unit `BillingServiceTest::testRestartResumesPendingWithSameTrxId` |
+| К15 | Невалидный ввод | opt-in `"msisdn":"1000000001"`, `"tel:12ab"`, пустое | 422, к платформе не обращаемся | unit `InputValidatorTest` + functional `SubscriptionCest::invalidMsisdnRejected` |
+| К16 | Рестарт | `charge_attempt` PENDING (процесс упал до ответа), рестарт, `billing/run` | дозавершение тем же id; итог в моке — не больше 1 списания. Если до рестарта пришёл STOP — к платформе не обращаемся, попытка `UNKNOWN` на сверку, день `SKIPPED` (В17) | unit `BillingServiceTest::testRestartResumesPendingWithSameTrxId`, `testRestartAfterOptOutDoesNotCallPlatform` |
 | К17 | Секреты | `docker compose logs` после К1–К12 | нет значения `PLATFORM_PASSWORD`, MSISDN замаскированы | manual + `scripts/check.sh` (литералы в коде) |
 | К18 | Классификация кодов | каждый код §E + сетевая ошибка/5xx | S1000→ok; E1326, E1318→retry-able; E1308→permanent; E1337→duplicate; прочее→unknown | unit `ChargeCodeClassifierTest` (data provider) |
+| К19 | E1318 (throttle) | мок: «следующие 2 = E1318», потом S1000; отдельно — E1318 три раза подряд, затем повторный прогон | 3 попытки с одним id и backoff между ними; итог CHARGED; grace не меняется. При исчерпании день остаётся `IN_PROGRESS`, A = ACTIVE, следующий прогон списывает тем же id (В15) | unit `BillingServiceTest::testThrottledRetriesWithBackoff`, `testThrottledExhaustedLeavesDayOpen` |
+| К20 | Неизвестный исход | мок: таймаут без списания; прогон, затем повторный прогон | в первом прогоне 1 вызов, попытка UNKNOWN, день `IN_PROGRESS`; повтор только в следующем прогоне, тем же id → CHARGED (В15) | unit `BillingServiceTest::testUnknownOutcomeRetriedOnlyInNextRun` |

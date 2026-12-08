@@ -1,0 +1,11 @@
+# Service classes against the real test database.
+# No per-test transaction: billing commits and locks rows (SELECT ... FOR UPDATE), and the
+# opt-out race test commits from a second connection. Tests clean the tables themselves.
+actor: UnitTester
+modules:
+    enabled:
+        - Asserts
+        - Yii2:
+              configFile: config/web.php
+              cleanup: false
+              transaction: false
