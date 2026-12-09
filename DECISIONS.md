@@ -46,6 +46,9 @@ whose text would carry SQL values.
 - If the platform refuses `action:"0"`, we are INACTIVE but the platform may still list the
   subscriber; only the log shows it.
 - A receipt is lost if the process dies between the committed charge and the SMS.
+- With the platform hanging, a STOP is answered in up to ~30 s: it waits for a charge in flight
+  (the row lock, bounded by the 10 s timeout), then the opt-out call and the goodbye SMS each run
+  into their own timeout. The STOP takes effect; a redelivered one changes nothing.
 - E1326 retries span seconds within a run, not the whole day.
 - A run is one sequential process that loads every candidate id into memory; at scale it would
   page through ids and run one worker per shard of subscribers. Each subscriber keeps its own two
