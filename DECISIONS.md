@@ -57,5 +57,8 @@ whose text would carry SQL values.
 - `POST /admin/billing/run` is unauthenticated (demo only).
 - Tests use a fake platform client; the real mock is exercised by `scripts/smoke.sh`.
 
-**Out of scope:** auth/SSO, multi-currency, USSD, delivery reports, Query Balance, production
-infrastructure, UI.
+**Out of scope** (named, not built): real authentication/SSO (callbacks are checked only by the
+non-secret `applicationId`; admin endpoints are open), multi-currency (one `CURRENCY` from env),
+USSD, DLR handling (only the platform's acceptance of an SMS is stored), Query Balance (an unknown
+outcome is flagged for reconciliation instead), production infrastructure (one-command demo
+stack), pixel-perfect UI (JSON API only).
