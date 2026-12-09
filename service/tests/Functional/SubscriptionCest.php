@@ -25,7 +25,7 @@ class SubscriptionCest
         $this->platform = $I->startWithFakePlatform();
     }
 
-    /** К1 */
+    /** К1: opt-in subscribes on the platform, activates and sends one welcome SMS, but does not charge. */
     public function optInActivatesAndSendsWelcome(FunctionalTester $I): void
     {
         $I->sendPost('/subscriptions', ['msisdn' => self::MSISDN]);
@@ -40,7 +40,7 @@ class SubscriptionCest
         $I->assertSame([], $this->platform->debitCalls, 'opt-in does not charge (В6)');
     }
 
-    /** К2 */
+    /** К2: a repeated opt-in of an active subscriber is refused; no platform call, no second welcome SMS. */
     public function repeatedOptInIsNoop(FunctionalTester $I): void
     {
         $I->sendPost('/subscriptions', ['msisdn' => self::MSISDN]);
@@ -158,7 +158,7 @@ class SubscriptionCest
         $I->assertSame(0, $I->countRows('sms_log'));
     }
 
-    /** К15 */
+    /** К15: a malformed MSISDN is rejected before anything reaches the platform. */
     #[DataProvider('invalidMsisdns')]
     public function invalidMsisdnRejected(FunctionalTester $I, Example $example): void
     {

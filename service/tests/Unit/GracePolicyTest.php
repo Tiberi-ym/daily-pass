@@ -9,7 +9,7 @@ use Tests\Support\BillingTestCase;
 /** E1326 grace policy (CLAUDE.md, "Политика E1326"). */
 final class GracePolicyTest extends BillingTestCase
 {
-    /** К7 */
+    /** К7: each unpaid day adds one grace day; the third suspends, and the day after is not charged. */
     public function testThreeUnpaidDaysSuspend(): void
     {
         $id = $this->createSubscriber();
@@ -40,7 +40,7 @@ final class GracePolicyTest extends BillingTestCase
         $this->assertSame(0, $this->platform->successfulCharges());
     }
 
-    /** К8 */
+    /** К8: a successful charge during grace makes the subscriber ACTIVE and resets grace_days. */
     public function testSuccessResetsGrace(): void
     {
         $id = $this->createSubscriber();

@@ -145,7 +145,8 @@ final class BillingService
 
     /**
      * Retries with backoff and the same externalTrxId: E1326 until the limit of this opening of the
-     * day (counted over every run, В21, В27), E1318 up to its own limit within this run.
+     * day (attempts of every run count; a reopening by a new opt-in starts a fresh limit, В21, В27),
+     * E1318 up to its own limit within this run.
      */
     private function chargeDay(int $subscriberId, string $billingDate): void
     {
@@ -159,11 +160,10 @@ final class BillingService
             if ($class === ChargeClass::Throttled) {
                 $throttled++;
             }
-            $retry = $dayOpen && match ($class) {
-                ChargeClass::InsufficientBalance => true,
-                ChargeClass::Throttled => $throttled < Yii::$app->params['billing']['throttledMaxAttempts'],
-                default => false,
-            };
+            // $class is null only when the platform was not called, and then the day is closed.
+            $retry = $dayOpen && $class?->isRetryable()
+                && ($class !== ChargeClass::Throttled
+                    || $throttled < Yii::$app->params['billing']['throttledMaxAttempts']);
             if (!$retry) {
                 return;
             }

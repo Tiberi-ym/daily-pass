@@ -28,7 +28,7 @@ final class ResubscribeTest extends BillingTestCase
         $this->trx = 'DP-1-' . str_replace('-', '', $this->today);
     }
 
-    /** К21 */
+    /** К21: a new opt-in reopens today's unpaid day; the next run charges it with the same externalTrxId. */
     public function testResubscribeReopensUnpaidDayWithSameTrxId(): void
     {
         $id = $this->createSubscriber('ACTIVE', 2);

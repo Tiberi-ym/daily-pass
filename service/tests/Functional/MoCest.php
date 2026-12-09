@@ -194,7 +194,7 @@ class MoCest
         return [['E1300'], [FakePlatformClient::TIMEOUT]];
     }
 
-    /** В24: as for notifications (В19); nothing is changed. */
+    /** В24: a wrong applicationId or a malformed field is rejected as for notifications (В19); nothing is changed. */
     #[DataProvider('invalidPayloads')]
     public function invalidPayloadRejected(FunctionalTester $I, Example $example): void
     {

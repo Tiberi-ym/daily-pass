@@ -13,7 +13,7 @@ use yii\db\Query;
 /** Money paths of the daily job (PLAN.md §4). */
 final class BillingServiceTest extends BillingTestCase
 {
-    /** К3 */
+    /** К3: S1000 closes the day CHARGED, stores the referenceId and sends it in the receipt. */
     public function testSuccessChargesOnceAndSendsReceipt(): void
     {
         $id = $this->createSubscriber();
@@ -54,7 +54,7 @@ final class BillingServiceTest extends BillingTestCase
         $this->assertStringContainsString($reference, $receipt['message']);
     }
 
-    /** К4 */
+    /** К4: a second run on the same day finds the day closed: no call, no new attempt. */
     public function testSecondRunSameDayDoesNotCharge(): void
     {
         $id = $this->createSubscriber();
@@ -68,7 +68,7 @@ final class BillingServiceTest extends BillingTestCase
         $this->assertCount(1, $this->platform->sms, 'one receipt only');
     }
 
-    /** К6 */
+    /** К6: E1326 is retried within the run with backoff and the same externalTrxId until S1000. */
     public function testInsufficientBalanceRetriesWithSameTrxId(): void
     {
         $id = $this->createSubscriber();
@@ -88,7 +88,7 @@ final class BillingServiceTest extends BillingTestCase
         $this->assertSame(0, (int) $subscriber['grace_days']);
     }
 
-    /** К9 */
+    /** К9: E1308 is permanent: one attempt, SUSPENDED, and the next run skips the subscriber. */
     public function testPermanentErrorSuspendsWithoutRetry(): void
     {
         $id = $this->createSubscriber();
@@ -138,7 +138,7 @@ final class BillingServiceTest extends BillingTestCase
         $this->assertCount(1, $this->platform->sms);
     }
 
-    /** К19 */
+    /** К19: E1318 is retried within the run with growing backoff and the same externalTrxId. */
     public function testThrottledRetriesWithBackoff(): void
     {
         $id = $this->createSubscriber(graceDays: 1, status: 'GRACE');
@@ -174,7 +174,7 @@ final class BillingServiceTest extends BillingTestCase
         $this->assertSame('CHARGED', $this->billingDay($id)['outcome']);
     }
 
-    /** К20 */
+    /** К20: an unknown outcome is not "not charged": the day stays open and only the next run retries it. */
     public function testUnknownOutcomeRetriedOnlyInNextRun(): void
     {
         $id = $this->createSubscriber();
@@ -211,7 +211,7 @@ final class BillingServiceTest extends BillingTestCase
         $this->assertSame(0, (int) $subscriber['grace_days']);
     }
 
-    /** В21: E1326_MAX_ATTEMPTS counts every E1326 of the billing day, whichever run made it. */
+    /** В21: E1326_MAX_ATTEMPTS counts every E1326 of the day's opening, whichever run made it. */
     public function testBalanceAttemptLimitCoversTheWholeDay(): void
     {
         $id = $this->createSubscriber();

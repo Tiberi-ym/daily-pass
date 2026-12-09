@@ -255,6 +255,9 @@ Tests run against a real MySQL with a programmable fake platform client. The mon
   locking, or between recording the intent and charging, and the row lock held during Direct Debit;
 - `scripts/smoke.sh`: two runs give one `S1000` at the real mock; E1326 retries reuse one id.
 
+Markers such as `К13` (a test scenario) and `В21` (a design decision) in code comments refer to the
+tables in `PLAN.md`, the working plan, written in Russian; each comment also states the reason in English.
+
 Git hooks (`git config core.hooksPath .githooks`) run `scripts/check.sh` before each commit.
 
 ## Platform mock
